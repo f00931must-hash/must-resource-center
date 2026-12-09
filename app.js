@@ -1,3 +1,4 @@
+import {renderHomeCards} from "./portal-home-cards.mjs?v=1";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js";
 import { getFirestore, collection, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, serverTimestamp, query, orderBy, where } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js";
@@ -55,7 +56,7 @@ function markSyncNeeded(){setAnnouncementSyncStatus("人員資料已更新，請
 function hasPermission(u,id){const p=u?.permissions||{},a=u?.allowedSystems||[];return permissionAliases(id).some(k=>p[k]===true||a.includes(k))}
 function isBudgetSystem(s){const id=String(s?.id||"").toLowerCase(),name=String(s?.name||s?.title||"");return id.includes("budget")||name.includes("經費管理");}
 function canUse(s){if(!s.enabled)return false;if(profile?.role==="assistant"&&isBudgetSystem(s))return false;if(profile.role==="admin")return true;return hasPermission(profile,s.id)||s.type==="shared"&&profile.allShared===true}
-function renderSystems(){const list=systems.filter(canUse);$("systemCount").textContent=`可使用 ${list.length} 套系統`;$("systemGrid").innerHTML=list.map(s=>`<a class="system-card" href="${esc(s.url)}" target="_blank" rel="noopener" style="--accent:${esc(s.accent||"#3b82f6")};--accent-soft:${esc(s.accentSoft||"#eff6ff")}"><div class="card-top"><div class="icon">${esc(s.icon||"🔗")}</div><span class="status">使用中</span></div><h2>${esc(s.name||s.title||"未命名系統")}</h2><p>${esc(s.description||"")}</p><div class="enter">進入系統 →</div></a>`).join("");$("emptySystems").classList.toggle("hidden",list.length>0)}
+function renderSystems(){const list=systems.filter(canUse);$("systemCount").textContent=`可使用 ${list.length} 套系統`;$("systemGrid").innerHTML=renderHomeCards(list);$("emptySystems").classList.toggle("hidden",list.length>0)}
 function renderAdmin(){
   if(profile?.role!=="admin")return;
   $("usersList").innerHTML=users.filter(u=>u.role!=="assistant").map(u=>{
