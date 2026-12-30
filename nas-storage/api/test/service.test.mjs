@@ -94,8 +94,11 @@ test('Firestore reader sends only GET / runQuery under caller token, preserves e
   const record = await reader.user(teacherEmail, 'test-only-token');
   assert.equal(record.email, teacherEmail); assert.equal('specialAccess' in record, false);
   assert.equal(calls[0].opts.headers.Authorization, 'Bearer test-only-token'); assert.equal(calls[0].opts.method, undefined);
+  assert.equal(calls[0].opts.redirect, 'manual');
   const denied = portalReader('demo-test', async () => new Response('', { status: 403 }));
   await assert.rejects(() => denied.user(teacherEmail, 'x'), { status: 403 });
   const unavailable = portalReader('demo-test', async () => new Response('', { status: 500 }));
   await assert.rejects(() => unavailable.user(teacherEmail, 'x'), { status: 503 });
+  const redirect = portalReader('demo-test', async () => new Response(null, { status: 302, headers: { Location: 'https://elsewhere.invalid' } }));
+  await assert.rejects(() => redirect.user(teacherEmail, 'x'), { status: 503 });
 });

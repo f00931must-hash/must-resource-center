@@ -1,6 +1,7 @@
 export const API_ORIGIN = 'https://must-nas-storage-access-test.f00931-must.workers.dev';
 const messages = {
   sign_in_required: '請先用 Google 登入。', invalid_token: '登入已失效，請重新登入。',
+  identity_service_unavailable: '後端暫時無法驗證 Google 登入，請稍後再試；不需要更改帳號或金鑰。',
   portal_access_denied: '此帳號尚未啟用入口權限，或已停用。', version_conflict: '設定已被其他操作更新，請重新整理後再設定。',
   invalid_share_target_or_rights: '無法授權：請確認小家長仍屬於您、已啟用且帳號資料完整。',
   duplicate_folder_name: '已有相同名稱的資料夾。', folder_limit: '測試空間已達 100 個資料夾上限。',

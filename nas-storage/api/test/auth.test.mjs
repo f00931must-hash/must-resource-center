@@ -34,3 +34,7 @@ test('credentials must be in bearer header, never a URL parameter', () => {
   assert.throws(() => bearer(new Request('https://test.invalid/?token=abc')), { status: 401 });
   assert.equal(bearer(new Request('https://test.invalid', { headers: { Authorization: 'Bearer aaa.bbb.ccc' } })), 'aaa.bbb.ccc');
 });
+test('key-service and runtime failures are not reported as expired user credentials', async () => {
+  const unavailable = verifier(projectId, async () => { throw new TypeError('transport unavailable'); }, () => now);
+  await assert.rejects(() => token().then(unavailable), { status: 503, code: 'identity_service_unavailable' });
+});

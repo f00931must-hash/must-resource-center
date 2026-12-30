@@ -1,4 +1,4 @@
-import { importX509, jwtVerify } from 'jose';
+import { importX509, jwtVerify, errors } from 'jose';
 import { fail } from './errors.mjs';
 const CERTS = 'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
 let certificates = null, expires = 0, fetched = 0, pending;
@@ -7,18 +7,23 @@ async function googleKey(header) {
   const now = Date.now();
   if (!certificates || now >= expires || (!Object.hasOwn(certificates, header.kid) && now - fetched > 30000)) {
     pending ||= (async () => {
-      const response = await fetch(CERTS, { signal: AbortSignal.timeout(8000), redirect: 'error' });
-      if (!response.ok) fail(503, 'identity_service_unavailable');
-      const keys = await response.json();
-      if (!keys || typeof keys !== 'object' || Array.isArray(keys) || Object.keys(keys).length > 30) fail(503, 'identity_service_unavailable');
-      certificates = keys; fetched = Date.now();
-      const maxAge = /(?:^|,)\s*max-age=(\d+)/i.exec(response.headers.get('cache-control') || '');
-      expires = fetched + Math.min(Number(maxAge?.[1] || 60), 3600) * 1000;
+      try {
+        // This Worker's compatibility date predates redirect:error support.
+        // manual never forwards headers; rejecting non-2xx also rejects redirects.
+        const response = await fetch(CERTS, { signal: AbortSignal.timeout(8000), redirect: 'manual' });
+        if (!response.ok) fail(503, 'identity_service_unavailable');
+        const keys = await response.json();
+        if (!keys || typeof keys !== 'object' || Array.isArray(keys) || Object.keys(keys).length > 30) fail(503, 'identity_service_unavailable');
+        certificates = keys; fetched = Date.now();
+        const maxAge = /(?:^|,)\s*max-age=(\d+)/i.exec(response.headers.get('cache-control') || '');
+        expires = fetched + Math.min(Number(maxAge?.[1] || 60), 3600) * 1000;
+      } catch { fail(503, 'identity_service_unavailable'); }
     })();
     try { await pending; } finally { pending = null; }
   }
   if (!Object.hasOwn(certificates, header.kid)) fail(401, 'invalid_token');
-  return importX509(certificates[header.kid], 'RS256');
+  try { return await importX509(certificates[header.kid], 'RS256'); }
+  catch { fail(503, 'identity_service_unavailable'); }
 }
 // getKey is a code-only dependency for tests, never a request/env-controlled URL.
 export function verifier(projectId, getKey = googleKey, clock = () => new Date()) {
@@ -42,7 +47,9 @@ export function verifier(projectId, getKey = googleKey, clock = () => new Date()
       return { uid: payload.sub, email: payload.email.toLowerCase(), emailVerified: true };
     } catch (error) {
       if (error.status === 503) throw error;
-      fail(401, 'invalid_token');
+      if (error.status === 401 || (error instanceof errors.JOSEError && !(error instanceof errors.JOSENotSupported)))
+        fail(401, 'invalid_token');
+      fail(503, 'identity_service_unavailable');
     }
   };
 }

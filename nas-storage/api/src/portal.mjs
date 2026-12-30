@@ -19,7 +19,7 @@ export function portalReader(projectId, transport = fetch) {
   async function call(path, token, options = {}) {
     const response = await transport(root + path, { ...options,
       headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
-      redirect: 'error', signal: AbortSignal.timeout(10000) });
+      redirect: 'manual', signal: AbortSignal.timeout(10000) });
     if (response.status === 404) return null;
     if (response.status === 401 || response.status === 403) fail(403, 'portal_access_denied');
     if (!response.ok) fail(503, 'portal_unavailable');

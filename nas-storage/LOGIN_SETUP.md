@@ -86,3 +86,14 @@ wrangler.jsonc 已設定獨立 WORKSPACES SQLite Durable Object、portal project
 前端已改成依固定錯誤代碼顯示處理方式，區分 unauthorized-domain、popup-blocked、使用者關閉與網路問題；不輸出原始登入錯誤或憑證。登入初始化完成前按鈕停用，按鈕點擊後直接開 popup，不先 await authStateReady，避免延遲使用者手勢。
 
 下一步：入口 Firebase 專案 must-resource-center-portal 的 Authentication → Settings → Authorized domains，加入上述精確主機名稱（不含協定及路徑）。此設定允許新測試網站發起 Google 登入，不更動 Firestore 文件、老師角色或學生資料；仍須完成真人登入驗證。
+
+
+## 2026-12-30 後端驗證相容性修正
+
+使用者已成功完成 Google 登入，但後端回覆 invalid_token。已在 workerd 重現根因：本測試 Worker 的 compatibility_date 為 2026-12-01，尚未啟用 fetch_redirect_error；使用 redirect: error 會在發出 Google 公開憑證請求之前立即失敗。此前 catch 把此伺服器問題錯誤歸類為登入憑證無效。
+
+修正 Google 公開憑證與 Firestore 請求為 redirect: manual，且仍拒絕所有非成功回應，包含 3xx；不會自動跟隨重新導向或轉送憑證。公開憑證讀取／解析或執行環境錯誤改回 503 identity_service_unavailable，前端不再要求使用者反覆登入。JWT 的簽章、演算法、專案及時間等檢查保留。
+
+新增真實 workerd 憑證請求路徑的回歸驗證：修正前 outbound 呼叫次數為 0，測試失敗；修正後請求到達 mock transport，錯誤簽章仍回 401、服務重新導向回 503 且不接觸目標網址。27 項測試全部通過（含 Worker dry-run）。公開憑證 fixture 僅含 Google 公開 X.509 資料，沒有任何使用者 ID token 或私鑰；測試沒有向 Google 或正式 Firebase 傳送測試 token。
+
+官方依據：https://developers.cloudflare.com/workers/runtime-apis/fetch/ （redirect: error 預設啟用日期 2026-12-22）。真人重新整理後的成功登入仍待確認。

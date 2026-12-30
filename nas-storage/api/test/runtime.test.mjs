@@ -1,15 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { Miniflare } from 'miniflare';
+import { generateKeyPair, SignJWT } from 'jose';
 // Bundles the actual production entry, then exercises the exported Durable Object
 // on workerd with SQLite-backed storage. No Google or NAS network calls are made.
 test('bundled Worker runtime persists folder grants and serializes concurrent updates', { timeout: 60000 }, async () => {
   execFileSync(process.execPath, ['node_modules/wrangler/bin/wrangler.js', 'deploy', '--dry-run', '--outdir=.wrangler/test-bundle'],
     { stdio: 'pipe', env: { ...process.env, WRANGLER_SEND_METRICS: 'false' } });
+  const certificate = JSON.parse(readFileSync(new URL('./fixtures/google-public-certificate.json', import.meta.url), 'utf8'));
+  const outbound = [];
   const mf = new Miniflare({ modules: true, scriptPath: '.wrangler/test-bundle/worker.js', compatibilityDate: '2026-12-01',
     durableObjects: { WORKSPACES: { className: 'NasWorkspace', useSQLite: true } },
-    bindings: { FIREBASE_PROJECT_ID: 'demo-test-portal', ALLOWED_ORIGIN: 'https://portal.example.invalid' } });
+    bindings: { FIREBASE_PROJECT_ID: 'demo-test-portal', ALLOWED_ORIGIN: 'https://portal.example.invalid' },
+    outboundService: async request => {
+      outbound.push({ url: request.url, authorization: request.headers.get('authorization') });
+      return Response.json({ [certificate.kid]: certificate.certificate }, { headers: { 'Cache-Control': 'max-age=60' } });
+    } });
   try {
     const namespace = await mf.getDurableObjectNamespace('WORKSPACES'), stub = namespace.get(namespace.idFromName('teacher@example.invalid'));
     const actor = { uid: 'teacher', email: 'teacher@example.invalid', role: 'teacher', ownerEmail: 'teacher@example.invalid' };
@@ -22,5 +30,28 @@ test('bundled Worker runtime persists folder grants and serializes concurrent up
     const stored = (await call({ op: 'list' })).data.folders;
     assert.equal(stored.length, 1); assert.equal(stored[0].version, 2);
     const unauthenticated = await mf.dispatchFetch('https://test.invalid/v1/session'); assert.equal(unauthenticated.status, 401);
+    // Exercise the real production certificate-fetch path on the pinned runtime.
+    // This locally signed fixture intentionally has no valid Google signature.
+    const { privateKey } = await generateKeyPair('RS256'), now = Math.floor(Date.now() / 1000);
+    const token = await new SignJWT({ sub: 'test-user', iat: now, exp: now + 300, auth_time: now,
+      aud: 'demo-test-portal', iss: 'https://securetoken.google.com/demo-test-portal',
+      email: 'test@example.invalid', email_verified: true, firebase: { sign_in_provider: 'google.com' } })
+      .setProtectedHeader({ alg: 'RS256', kid: certificate.kid }).sign(privateKey);
+    const invalid = await mf.dispatchFetch('https://test.invalid/v1/session', { headers: { Authorization: `Bearer ${token}` } });
+    assert.equal(outbound.length, 1, 'certificate request must reach the transport instead of failing on an unsupported redirect mode');
+    assert.equal(outbound[0].authorization, null, 'never send the user token to the public certificate endpoint');
+    assert.equal(invalid.status, 401, 'incorrect signature must remain rejected after the transport fix');
+    const redirectRequests = [];
+    const redirects = new Miniflare({ modules: true, scriptPath: '.wrangler/test-bundle/worker.js', compatibilityDate: '2026-12-01',
+      durableObjects: { WORKSPACES: { className: 'NasWorkspace', useSQLite: true } },
+      bindings: { FIREBASE_PROJECT_ID: 'demo-test-portal', ALLOWED_ORIGIN: 'https://portal.example.invalid' },
+      outboundService: async request => { redirectRequests.push(request.url); return new Response(null, { status: 302,
+        headers: { Location: 'https://elsewhere.invalid/never-contact' } }); } });
+    try {
+      const response = await redirects.dispatchFetch('https://test.invalid/v1/session', { headers: { Authorization: `Bearer ${token}` } });
+      assert.equal(response.status, 503, 'key service redirect must be rejected as a server problem');
+      assert.equal(redirectRequests.length, 1, 'never follow the key service redirect');
+      assert.equal(redirectRequests[0], 'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com');
+    } finally { await redirects.dispose(); }
   } finally { await mf.dispose(); }
 });
