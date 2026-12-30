@@ -1,6 +1,6 @@
 # Google 登入與資料夾 API 測試部署
 
-2026-12-30。程式已完成本機測試，尚未宣告線上 Google 登入通過。
+2026-12-30。本機測試及獨立測試頁部署已完成；線上真人 Google 登入仍待驗證。
 
 ## 這版新增什麼
 
@@ -17,7 +17,7 @@
 
 runtime 測試亦執行 Wrangler dry-run，成功打包。套件鎖檔已產生；Cloudflare 可用 npm ci 安裝。尚未做真實瀏覽器 Google 登入與線上 NAS 傳輸測試。
 
-## Cloudflare 建立獨立測試 Worker
+## Cloudflare 獨立測試 Worker 設定
 
 保留既有 must-nas-connection-poc，另建 Worker，設定如下：
 
@@ -65,3 +65,15 @@ wrangler.jsonc 已設定獨立 WORKSPACES SQLite Durable Object、portal project
 - https://firebase.google.com/docs/auth/admin/verify-id-tokens
 - https://firebase.google.com/docs/firestore/use-rest-api
 - https://github.com/panva/jose
+
+
+## 2026-12-30 部署紀錄
+
+- GitHub App 僅選取 must-admin-document-system 與 must-resource-center；入口倉庫由使用者自行儲存授權，未選全部倉庫。
+- 15:36（Asia/Taipei）首次部署成功，Build `c458dd7e-987e-4140-9b8c-442c043eb964`，Active version 短 ID `5b7d09f6`。
+- 建站畫面無分支欄位，因此首次建置從 root 執行 git fetch／checkout，鎖定已測試 commit `c16f14757de72436cd8f86ec9aeb5cd1e2cfbb7a`，再於 nas-storage/api 安裝與部署；不是部署 main 的入口程式。
+- 隨後已保存正常設定：Production branch = test/nas-storage-controls-20261230、Root directory = /nas-storage/api、Build command 留空、Deploy command = npm run deploy。後續不再執行上述鎖定 commit 的暫時建置命令。
+- Build token 使用既有 nas-poc-build；沒有建立新的 NAS 或 Firebase 金鑰。Preview builds 關閉。
+- 已以瀏覽器確認 https://must-nas-storage-access-test.f00931-must.workers.dev/ 能開啟，顯示 NAS 儲存空間、使用 Google 登入、獨立登入測試版及檔案傳輸未開放。靜態服務會把登入頁 URL 正規化為 /nas-storage/login-test。
+- 尚未確認 Firebase authorized domains 是否包含此 Worker，亦未做真人登入或多人分享驗證。不能把部署成功等同正式 NAS 儲存功能完成。
+- 原 NAS PoC、入口 main、正式資料與 NAS 容器設定維持原狀。
