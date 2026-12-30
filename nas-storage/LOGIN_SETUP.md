@@ -77,3 +77,12 @@ wrangler.jsonc 已設定獨立 WORKSPACES SQLite Durable Object、portal project
 - 已以瀏覽器確認 https://must-nas-storage-access-test.f00931-must.workers.dev/ 能開啟，顯示 NAS 儲存空間、使用 Google 登入、獨立登入測試版及檔案傳輸未開放。靜態服務會把登入頁 URL 正規化為 /nas-storage/login-test。
 - 尚未確認 Firebase authorized domains 是否包含此 Worker，亦未做真人登入或多人分享驗證。不能把部署成功等同正式 NAS 儲存功能完成。
 - 原 NAS PoC、入口 main、正式資料與 NAS 容器設定維持原狀。
+
+
+## 2026-12-30 登入網域問題
+
+真人測試回報按鈕不開啟登入。瀏覽器重現後，Firebase Auth iframe 明確警告 `The current domain is not authorized for OAuth operations`，指出缺少 must-nas-storage-access-test.f00931-must.workers.dev 的授權。尚未修改 Firebase 線上設定。
+
+前端已改成依固定錯誤代碼顯示處理方式，區分 unauthorized-domain、popup-blocked、使用者關閉與網路問題；不輸出原始登入錯誤或憑證。登入初始化完成前按鈕停用，按鈕點擊後直接開 popup，不先 await authStateReady，避免延遲使用者手勢。
+
+下一步：入口 Firebase 專案 must-resource-center-portal 的 Authentication → Settings → Authorized domains，加入上述精確主機名稱（不含協定及路徑）。此設定允許新測試網站發起 Google 登入，不更動 Firestore 文件、老師角色或學生資料；仍須完成真人登入驗證。

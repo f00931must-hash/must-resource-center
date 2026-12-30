@@ -75,9 +75,22 @@ function render() {
     row.append(save, revoke); $('members').append(row);
   }
 }
-$('login').onclick = async () => {
-  try { await auth.authStateReady(); if (!auth.currentUser) await signInWithPopup(auth, new GoogleAuthProvider()); else await signOut(auth); }
-  catch { status('Google 登入未完成，請再試一次。'); }
+const loginMessages = {
+  'auth/unauthorized-domain': '此測試網址尚未加入 Firebase 授權網域。請由管理者在入口專案的 Authentication → Settings → Authorized domains 加入 must-nas-storage-access-test.f00931-must.workers.dev。',
+  'auth/popup-blocked': '瀏覽器擋住 Google 登入視窗，請允許本站的彈出式視窗後再點登入。',
+  'auth/popup-closed-by-user': '登入視窗已關閉，尚未完成登入。',
+  'auth/cancelled-popup-request': '已有登入視窗開啟，請先完成該視窗的登入。',
+  'auth/network-request-failed': '無法連上 Google 登入服務，請確認網路後再試。'
+};
+$('login').onclick = () => {
+  if (auth.currentUser) return;
+  // Start the popup within the click gesture. Initialization completes before
+  // this button is enabled, so no readiness await can delay opening it.
+  $('login').disabled = true;
+  status('正在開啟 Google 登入視窗…');
+  signInWithPopup(auth, new GoogleAuthProvider())
+    .catch(error => status(loginMessages[error?.code] || 'Google 登入未完成，請重新整理後再試。'))
+    .finally(() => { $('login').disabled = false; });
 };
 $('logout').onclick = () => signOut(auth);
 $('refresh').onclick = () => run(async signal => { const next = await api('/v1/session', 'GET', undefined, signal); if (!signal.aborted) session = next; status('已更新。'); });
@@ -88,6 +101,7 @@ $('create').onsubmit = event => {
 };
 onAuthStateChanged(auth, async user => {
   const snapshot = ++epoch; cancel?.abort(); cancel = new AbortController(); busy = false; clear();
+  $('login').disabled = false;
   $('login').hidden = !!user; $('logout').hidden = !user; $('account').textContent = user?.email || '尚未登入';
   if (!user) { status('請用入口已開通的 Google 帳號登入。'); return; }
   status('正在確認入口權限…');
