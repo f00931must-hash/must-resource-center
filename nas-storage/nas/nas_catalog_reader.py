@@ -1,6 +1,9 @@
 """NAS-local, read-only SMB folder catalogue. No upload/download/write API."""
 import argparse
 import asyncio
+import base64
+from collections import OrderedDict
+from contextlib import contextmanager, ExitStack
 import errno
 import getpass
 import hashlib
@@ -13,11 +16,12 @@ import re
 import stat
 import sys
 import tempfile
+import time
 import uuid
 import warnings
 
 import smbclient
-from smbprotocol.open import CreateOptions, DirectoryAccessMask
+from smbprotocol.open import CreateOptions, DirectoryAccessMask, FilePipePrinterAccessMask
 from websockets.asyncio.client import connect
 
 BRIDGE = "wss://must-nas-storage-access-test.f00931-must.workers.dev/bridge/catalog"
@@ -25,6 +29,10 @@ DEFAULT_CONFIG = "/config/.nas-catalog/config.json"
 SHARE = "資源教室NAS底加"
 MAX_FOLDERS = 100
 REPARSE_POINT = 0x400
+CHUNK_SIZE = 128 * 1024
+MAX_DOWNLOAD = 25 * 1024 * 1024
+PAGE_SIZE = 100
+MAX_ENTRIES = 1000
 
 
 class CatalogError(Exception):
@@ -58,12 +66,19 @@ def safe_diagnostic(error, stage):
 def component(value):
     return (isinstance(value, str) and 0 < len(value) <= 255
             and value not in (".", "..")
-            and not re.search(r"[\\/\x00-\x1f\x7f]", value))
+            and value[-1] not in (".", " ")
+            and not re.search(r'[\\/:*?"<>|\x00-\x1f\x7f]', value))
 
 
 def email_address(value):
     return (isinstance(value, str) and value == value.strip().lower()
             and re.fullmatch(r"[^\s@/]+@[^\s@/]+", value) is not None)
+
+
+def access_denied(error):
+    return (getattr(error, "errno", None) in (errno.EACCES, errno.EPERM)
+            or getattr(error, "ntstatus", None) in (0xC0000022, 0xC0000061)
+            or getattr(error, "status", None) in (0xC0000022, 0xC0000061))
 
 
 def validate(config):
@@ -125,9 +140,162 @@ def save_config(path, config):
 
 
 class CatalogReader:
-    def __init__(self, config, smb=smbclient):
+    def __init__(self, config, smb=smbclient, clock=time.monotonic):
         self.config = validate(config)
         self.smb = smb
+        self.clock = clock
+        self.handles = OrderedDict()
+
+    def remember(self, email, parts, kind, revision=None, handle_id=None):
+        account = self.config["accounts"][email]
+        if not 1 <= len(parts) <= 16 or not all(component(p) for p in parts):
+            raise CatalogError("nas_invalid_handle")
+        raw = json.dumps([account["binding_id"], email, list(parts), kind, revision], ensure_ascii=False)
+        handle_id = handle_id or hashlib.sha256(raw.encode()).hexdigest()
+        key = (email, handle_id)
+        self.handles[key] = {"binding": account["binding_id"], "parts": tuple(parts), "kind": kind,
+                             "revision": revision, "expires": self.clock() + 900}
+        self.handles.move_to_end(key)
+        while len(self.handles) > 4096:
+            self.handles.popitem(last=False)
+        return handle_id
+
+    def resolve(self, email, handle_id, kind):
+        if not isinstance(handle_id, str) or not re.fullmatch(r"[a-f0-9]{64}", handle_id):
+            raise CatalogError("nas_invalid_handle")
+        account = self.config["accounts"].get(email)
+        if account is None:
+            raise CatalogError("nas_account_not_linked")
+        handle = self.handles.get((email, handle_id))
+        if (handle is None or handle["expires"] <= self.clock() or handle["kind"] != kind
+                or handle["binding"] != account["binding_id"]):
+            raise CatalogError("nas_handle_expired")
+        if not all(component(p) for p in handle["parts"]):
+            raise CatalogError("nas_invalid_handle")
+        return handle
+
+    @contextmanager
+    def native(self, email):
+        account = self.config["accounts"].get(email)
+        if account is None:
+            raise CatalogError("nas_account_not_linked")
+        cache = {}
+        options = {"username": account["username"], "password": account["password"], "encrypt": True,
+                   "connection_timeout": 5, "connection_cache": cache, "auth_protocol": "ntlm", "require_signing": True}
+        root = "\\\\" + self.config["host"] + "\\" + self.config["share"]
+        try:
+            self.smb.ClientConfig(skip_dfs=True, require_secure_negotiate=True)
+            self.smb.register_session(self.config["host"], **options)
+            yield root, options
+        except CatalogError:
+            raise
+        except OSError as error:
+            code = "nas_access_denied" if access_denied(error) else "nas_unavailable"
+            raise CatalogError(code, safe_diagnostic(error, "native_read")) from None
+        except Exception as error:
+            code = "nas_access_denied" if access_denied(error) else "nas_unavailable"
+            raise CatalogError(code, safe_diagnostic(error, "native_read")) from None
+        finally:
+            self.smb.reset_connection_cache(connection_cache=cache, fail_on_error=False)
+
+    def guarded_directories(self, stack, root, parts, options):
+        # Keep read-only handles open and deny rename/write on ancestors while a
+        # path-based SMB operation runs. This closes junction/rename races.
+        path = root
+        for part in (None, *parts):
+            if part is not None:
+                if not component(part):
+                    raise CatalogError("nas_invalid_handle")
+                path += "\\" + part
+            handle = stack.enter_context(self.smb.open_file(path, mode="rb", buffering=0, file_type="dir",
+                share_access="r", desired_access=DirectoryAccessMask.FILE_LIST_DIRECTORY | DirectoryAccessMask.FILE_READ_ATTRIBUTES,
+                create_options=CreateOptions.FILE_OPEN_REPARSE_POINT, **options))
+            if handle.fd.file_attributes & REPARSE_POINT:
+                raise CatalogError("nas_access_denied")
+        return path
+
+    @staticmethod
+    def revision(info):
+        return hashlib.sha256(json.dumps([info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]).encode()).hexdigest()
+
+    def list_entries(self, email, folder_id, offset=0, version=None):
+        if type(offset) is not int or offset < 0 or offset >= MAX_ENTRIES or offset % PAGE_SIZE:
+            raise CatalogError("nas_invalid_request")
+        parent = self.resolve(email, folder_id, "folder")
+        with self.native(email) as (root, options), ExitStack() as guards:
+            path = self.guarded_directories(guards, root, parent["parts"], options)
+            items = []
+            with self.smb.scandir(path, **options) as entries:
+                for examined, entry in enumerate(entries, 1):
+                    if examined > MAX_ENTRIES:
+                        raise CatalogError("nas_entry_limit")
+                    if not component(entry.name):
+                        continue
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                        if info.st_file_attributes & REPARSE_POINT:
+                            continue
+                        kind = "folder" if entry.is_dir(follow_symlinks=False) else "file"
+                        parts = (*parent["parts"], entry.name)
+                        if len(parts) > 16:
+                            continue
+                        with self.smb.open_file(path + "\\" + entry.name, mode="rb", buffering=0,
+                            file_type="dir" if kind == "folder" else "file", share_access="r",
+                            desired_access=FilePipePrinterAccessMask.FILE_READ_DATA | FilePipePrinterAccessMask.FILE_READ_ATTRIBUTES,
+                            create_options=CreateOptions.FILE_OPEN_REPARSE_POINT, **options) as opened:
+                            if opened.fd.file_attributes & REPARSE_POINT:
+                                continue
+                            info = self.smb.stat(path + "\\" + entry.name, follow_symlinks=False, **options)
+                        revision = self.revision(info) if kind == "file" else None
+                        item = {"id": self.remember(email, parts, kind, revision), "name": entry.name, "kind": kind,
+                                "size": info.st_size if kind == "file" else 0, "modified": info.st_mtime_ns // 1000000}
+                        if kind == "file":
+                            item["revision"] = revision
+                            item["downloadable"] = 0 <= info.st_size <= MAX_DOWNLOAD
+                        items.append(item)
+                    except OSError as error:
+                        if not access_denied(error) and error.errno != errno.ENOENT:
+                            raise
+            items.sort(key=lambda item: (item["kind"] != "folder", item["name"].casefold(), item["id"]))
+            current = hashlib.sha256(json.dumps(items, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+            if offset and current != version:
+                raise CatalogError("nas_directory_changed")
+            return {"share": self.config["share"], "folderId": folder_id, "name": parent["parts"][-1],
+                    "entries": items[offset:offset + PAGE_SIZE], "offset": offset, "version": current,
+                    "nextOffset": offset + PAGE_SIZE if offset + PAGE_SIZE < len(items) else None}
+
+    def read_chunk(self, email, file_id, offset, revision):
+        if type(offset) is not int or offset < 0 or offset > MAX_DOWNLOAD or offset % CHUNK_SIZE:
+            raise CatalogError("nas_invalid_request")
+        item = self.resolve(email, file_id, "file")
+        if item["revision"] != revision:
+            raise CatalogError("nas_file_changed")
+        with self.native(email) as (root, options), ExitStack() as guards:
+            parent = self.guarded_directories(guards, root, item["parts"][:-1], options)
+            path = parent + "\\" + item["parts"][-1]
+            with self.smb.open_file(path, mode="rb", buffering=0, file_type="file", share_access="r",
+                desired_access=FilePipePrinterAccessMask.FILE_READ_DATA | FilePipePrinterAccessMask.FILE_READ_ATTRIBUTES,
+                create_options=CreateOptions.FILE_OPEN_REPARSE_POINT, **options) as handle:
+                if handle.fd.file_attributes & REPARSE_POINT:
+                    raise CatalogError("nas_access_denied")
+                info = self.smb.stat(path, follow_symlinks=False, **options)
+                if self.revision(info) != revision:
+                    raise CatalogError("nas_file_changed")
+                if not 0 <= info.st_size <= MAX_DOWNLOAD or offset > info.st_size:
+                    raise CatalogError("nas_download_limit")
+                handle.seek(offset)
+                data = bytearray()
+                needed = min(CHUNK_SIZE, info.st_size - offset)
+                while len(data) < needed:
+                    block = handle.read(needed - len(data))
+                    if not block:
+                        raise CatalogError("nas_file_changed")
+                    data.extend(block)
+                if self.revision(self.smb.stat(path, follow_symlinks=False, **options)) != revision:
+                    raise CatalogError("nas_file_changed")
+                return {"fileId": file_id, "name": item["parts"][-1], "offset": offset, "size": info.st_size,
+                        "revision": revision, "data": base64.b64encode(data).decode("ascii"),
+                        "eof": offset + len(data) == info.st_size}
 
     def list_roots(self, email):
         account = self.config["accounts"].get(email)
@@ -170,17 +338,18 @@ class CatalogReader:
                             if handle.fd.file_attributes & REPARSE_POINT:
                                 continue
                         folder_id = hashlib.sha256((account["binding_id"] + "\0" + name).encode("utf-8")).hexdigest()
+                        self.remember(email, (name,), "folder", handle_id=folder_id)
                         folders.append({"id": folder_id, "name": name})
                         if len(folders) > MAX_FOLDERS:
                             raise CatalogError("nas_folder_limit")
                     except OSError as error:
-                        if error.errno not in (errno.EACCES, errno.EPERM):
+                        if not access_denied(error):
                             raise
-            return {"share": self.config["share"], "folders": sorted(folders, key=lambda f: f["name"])}
+            return {"share": self.config["share"], "folders": sorted(folders, key=lambda f: f["name"]), "protocol": 2}
         except CatalogError:
             raise
         except OSError as error:
-            if error.errno in (errno.EACCES, errno.EPERM):
+            if access_denied(error):
                 raise CatalogError("nas_access_denied", safe_diagnostic(error, stage)) from None
             raise CatalogError("nas_unavailable", safe_diagnostic(error, stage)) from None
         except Exception as error:
@@ -195,20 +364,28 @@ async def serve(config_path):
         try:
             config = load_config(config_path)
             reader = CatalogReader(config)
-            async with connect(BRIDGE, additional_headers={"Authorization": "Bearer " + config["token"]},
+            async with connect(BRIDGE, additional_headers={"Authorization": "Bearer " + config["token"], "X-Nas-Catalog-Protocol": "2"},
                                max_size=4096, ping_interval=20, ping_timeout=20, open_timeout=10) as socket:
                 print("Read-only NAS catalogue connected.", flush=True)
                 delay = 2
                 async for raw in socket:
                     try:
                         request = json.loads(raw)
-                        if (not isinstance(request, dict) or set(request) != {"op", "id", "subject"}
-                                or request["op"] != "list_roots" or not email_address(request["subject"])
+                        allowed = {"list_roots": set(), "list_entries": {"folderId", "offset", "version"},
+                                   "read_chunk": {"fileId", "offset", "revision"}}
+                        if (not isinstance(request, dict) or request.get("op") not in allowed
+                                or set(request) != {"op", "id", "subject"} | allowed[request["op"]]
+                                or not email_address(request["subject"])
                                 or not re.fullmatch(r"[a-f0-9-]{36}", request["id"])):
                             await socket.close(1008, "Unsupported catalogue request")
                             break
                         try:
-                            result = await asyncio.to_thread(reader.list_roots, request["subject"])
+                            if request["op"] == "list_roots":
+                                result = await asyncio.to_thread(reader.list_roots, request["subject"])
+                            elif request["op"] == "list_entries":
+                                result = await asyncio.to_thread(reader.list_entries, request["subject"], request["folderId"], request["offset"], request["version"])
+                            else:
+                                result = await asyncio.to_thread(reader.read_chunk, request["subject"], request["fileId"], request["offset"], request["revision"])
                             reply = {"id": request["id"], **result}
                         except CatalogError as error:
                             reply = {"id": request["id"], "error": str(error)}
@@ -218,8 +395,11 @@ async def serve(config_path):
                         break
         except asyncio.CancelledError:
             raise
-        except Exception:
-            print("Catalogue connection unavailable; retrying.", flush=True)
+        except Exception as error:
+            response = getattr(error, "response", None)
+            code = getattr(response, "status_code", None)
+            detail = " HTTP=" + str(code) if type(code) is int else ""
+            print("Catalogue connection unavailable; retrying." + detail, flush=True)
         await asyncio.sleep(delay)
         delay = min(delay * 2, 32)
 

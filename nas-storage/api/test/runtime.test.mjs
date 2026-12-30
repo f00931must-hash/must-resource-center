@@ -41,7 +41,26 @@ test('bundled Worker runtime persists folder grants and serializes concurrent up
       socket.send(JSON.stringify({ id: request.id, share: 'Test share', folders: [{ id: 'a'.repeat(64), name: 'Photos' }] }));
     });
     const native = await nativeRequest(); assert.equal(native.status, 200);
-    assert.equal((await native.json()).folders[0].permissions.upload, false); socket.close();
+    assert.equal((await native.json()).folders[0].permissions.upload, false);
+    const oldBrowse = await reader.fetch('https://internal/list', { method: 'POST', body: JSON.stringify({ email: actor.email,
+      op: 'list_entries', folderId: 'a'.repeat(64), offset: 0, version: null }) });
+    assert.equal((await oldBrowse.json()).error, 'nas_reader_update_required');
+    const closed = new Promise(resolve => socket.addEventListener('close', resolve)); socket.close(); await closed;
+    const upgraded = await reader.fetch('https://internal/socket', { headers: { Upgrade: 'websocket', 'X-Nas-Catalog-Protocol': '2' } });
+    const filesSocket = upgraded.webSocket; filesSocket.accept();
+    filesSocket.addEventListener('message', event => {
+      const request = JSON.parse(event.data); assert.equal(request.subject, actor.email); assert.equal('token' in request, false);
+      if (request.op === 'list_entries') filesSocket.send(JSON.stringify({ id: request.id, folderId: request.folderId,
+        name: 'Photos', share: 'Test share', entries: [], offset: 0, nextOffset: null, version: 'c'.repeat(64) }));
+      else filesSocket.send(JSON.stringify({ id: request.id, fileId: request.fileId, name: 'sample.bin', revision: request.revision,
+        offset: 0, size: 3, data: btoa('abc'), eof: true }));
+    });
+    const files = await reader.fetch('https://internal/list', { method: 'POST', body: JSON.stringify({ email: actor.email,
+      op: 'list_entries', folderId: 'a'.repeat(64), offset: 0, version: null }) });
+    assert.equal(files.status, 200); assert.equal((await files.json()).readOnly, true);
+    const bytes = await reader.fetch('https://internal/read', { method: 'POST', body: JSON.stringify({ email: actor.email,
+      op: 'read_chunk', fileId: 'b'.repeat(64), offset: 0, revision: 'd'.repeat(64) }) });
+    assert.equal(bytes.status, 200); assert.equal(atob((await bytes.json()).data), 'abc'); filesSocket.close();
     // Exercise the real production certificate-fetch path on the pinned runtime.
     // This locally signed fixture intentionally has no valid Google signature.
     const { privateKey } = await generateKeyPair('RS256'), now = Math.floor(Date.now() / 1000);

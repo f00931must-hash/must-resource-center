@@ -1,5 +1,7 @@
 # 入口 NAS 儲存空間：第一階段操作與權限原型
 
+目前已由使用者確認 NAS 原有資料夾清單可見。本輪接上唯讀導覽及每檔最多 25 MiB 的分段下載，仍待更新 NAS reader 後實機驗收；建立、上傳、原資料夾委派尚未開放。最新進度與操作以 [NATIVE_CATALOG_SETUP.md](./NATIVE_CATALOG_SETUP.md) 最上方更新為準，以下較早紀錄保留供追溯。
+
 目前 Google 登入已由使用者驗證。NAS 原有資料夾的唯讀清單程式已加入獨立測試版，仍需設定新的 CATALOG_TOKEN 與 NAS 本機帳號綁定，尚未取得真實 NAS 清單結果。設定與金鑰說明見 [NATIVE_CATALOG_SETUP.md](./NATIVE_CATALOG_SETUP.md)。以下保留早期原型紀錄；測試資料夾不等於原有 NAS 實體資料夾。
 
 後續 Google 登入與 API 已加入獨立測試版，詳見 [LOGIN_SETUP.md](./LOGIN_SETUP.md)。以下保留第一階段紀錄；其中 nasFolders Firestore 集合方案已改為獨立 Durable Object 索引，不需修改現有 Firestore 規則。線上部署及真人登入仍待驗證。

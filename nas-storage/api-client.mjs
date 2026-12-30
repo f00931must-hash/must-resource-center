@@ -12,6 +12,14 @@ const messages = {
   nas_busy: 'NAS 清單查詢中，請稍後重新整理。',
   nas_folder_limit: 'NAS 資料夾數量超過本次測試上限，未顯示不完整的清單。',
   nas_invalid_reply: 'NAS 清單回覆格式有誤，已停止顯示。',
+  nas_reader_update_required: 'NAS 清單已連線；請更新 nas_catalog_reader.py 並重啟容器，才能開啟資料夾與下載。',
+  nas_handle_expired: '資料夾連結已過期或服務已重啟，請回到 NAS 首頁重新開啟。',
+  nas_invalid_handle: '資料夾連結無法使用，請回到 NAS 首頁重新開啟。',
+  nas_invalid_request: 'NAS 操作參數有誤，請重新開啟資料夾。',
+  nas_entry_limit: '此資料夾超過 1,000 個項目，本測試版暫不開啟。',
+  nas_directory_changed: '資料夾內容已變更，請重新整理後再翻頁。',
+  nas_file_changed: '下載期間檔案已變更，已停止下載；請重新整理資料夾後再試。',
+  nas_download_limit: '此測試版每個下載檔案最多 25 MiB。',
   portal_access_denied: '此帳號尚未啟用入口權限，或已停用。', version_conflict: '設定已被其他操作更新，請重新整理後再設定。',
   invalid_share_target_or_rights: '無法授權：請確認小家長仍屬於您、已啟用且帳號資料完整。',
   duplicate_folder_name: '已有相同名稱的資料夾。', folder_limit: '測試空間已達 100 個資料夾上限。',
@@ -23,7 +31,7 @@ export class ApiError extends Error {
 }
 export function apiClient(tokenProvider, transport = fetch) {
   return async (path, method = 'GET', payload, signal) => {
-    if (!['/v1/session', '/v1/folders', '/v1/shares', '/v1/nas-folders'].includes(path)) throw new Error('Unsupported endpoint');
+    if (!['/v1/session', '/v1/folders', '/v1/shares', '/v1/nas-folders', '/v1/nas-entries', '/v1/nas-file-chunk'].includes(path)) throw new Error('Unsupported endpoint');
     const token = await tokenProvider();
     const response = await transport(API_ORIGIN + path, { method, signal, credentials: 'omit',
       redirect: 'error', cache: 'no-store', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },

@@ -3,8 +3,9 @@ import { verifier, bearer } from './auth.mjs';
 import { portalReader } from './portal.mjs';
 import { command } from './workspace.mjs';
 import { fail, json, failure } from './errors.mjs';
+import { nativeInput } from './catalog.mjs';
 export { NasCatalogBridge } from './catalog.mjs';
-const allowed = new Set(['/v1/session', '/v1/folders', '/v1/shares', '/v1/nas-folders']);
+const allowed = new Set(['/v1/session', '/v1/folders', '/v1/shares', '/v1/nas-folders', '/v1/nas-entries', '/v1/nas-file-chunk']);
 async function body(request) {
   if (!(request.headers.get('content-type') || '').startsWith('application/json')) fail(415, 'json_required');
   const reader = request.body?.getReader(); if (!reader) fail(400, 'invalid_request');
@@ -22,14 +23,16 @@ export function service({ verify, portal, workspaces, catalog = async () => fail
     const url = new URL(request.url);
     if (url.search) fail(400, 'query_not_supported');
     if (!allowed.has(url.pathname)) fail(404, 'not_found');
-    const methods = ['/v1/session', '/v1/nas-folders'].includes(url.pathname) ? ['GET'] : url.pathname === '/v1/folders' ? ['GET', 'POST'] : ['PUT', 'DELETE'];
+    const methods = ['/v1/session', '/v1/nas-folders'].includes(url.pathname) ? ['GET'] : ['/v1/nas-entries', '/v1/nas-file-chunk'].includes(url.pathname) ? ['POST'] : url.pathname === '/v1/folders' ? ['GET', 'POST'] : ['PUT', 'DELETE'];
     if (!methods.includes(request.method)) fail(405, 'method_not_allowed');
     const token = bearer(request), identity = await verify(token);
     const record = await portal.user(identity.email, token), actor = principal(identity, record);
     if (!actor) fail(403, 'portal_access_denied');
-    if (url.pathname === '/v1/nas-folders') {
+    if (url.pathname.startsWith('/v1/nas-')) {
       if (actor.role === 'assistant') fail(403, 'nas_assistant_not_enabled');
-      return json(await catalog(actor));
+      const op = url.pathname === '/v1/nas-folders' ? 'list_roots' : url.pathname === '/v1/nas-entries' ? 'list_entries' : 'read_chunk';
+      const input = nativeInput(op, op === 'list_roots' ? {} : await body(request));
+      return json(await catalog(actor, input));
     }
     if (url.pathname === '/v1/session') {
       const assistants = actor.role === 'assistant' ? [] : await portal.assistants(actor.email, token);
@@ -88,10 +91,10 @@ export default {
           'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
           'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Max-Age': '600' } });
       } else response = await service({ verify: verifier(env.FIREBASE_PROJECT_ID), portal: portalReader(env.FIREBASE_PROJECT_ID),
-        catalog: async actor => {
+        catalog: async (actor, input) => {
           if (!/^[a-f0-9]{64}$/.test(env.CATALOG_TOKEN || '')) fail(503, 'nas_not_configured');
           const result = await env.CATALOG.get(env.CATALOG.idFromName('reader')).fetch('https://catalog.internal/list', {
-            method: 'POST', body: JSON.stringify({ email: actor.email }) });
+            method: 'POST', body: JSON.stringify({ email: actor.email, ...input }) });
           const data = await result.json(); if (!result.ok) fail(result.status, data.error); return data;
         },
         workspaces: async (ownerEmail, actor, input, target) => {
