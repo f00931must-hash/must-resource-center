@@ -1,0 +1,18 @@
+{
+  "name": "must-nas-storage-access-test",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs ../folder-policy.test.mjs",
+    "deploy": "wrangler deploy",
+    "dry-run": "wrangler deploy --dry-run"
+  },
+  "dependencies": {
+    "jose": "6.3.1"
+  },
+  "devDependencies": {
+    "miniflare": "4.20251008.0",
+    "wrangler": "4.177.0"
+  }
+}

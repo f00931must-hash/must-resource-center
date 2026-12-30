@@ -1,4 +1,4 @@
-import {renderHomeCards} from "./portal-home-cards.mjs?v=1";
+import {renderHomeCards} from "./portal-home-cards.mjs?v=20261230-nas";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js";
 import { getFirestore, collection, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, serverTimestamp, query, orderBy, where } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js";
@@ -56,7 +56,7 @@ function markSyncNeeded(){setAnnouncementSyncStatus("人員資料已更新，請
 function hasPermission(u,id){const p=u?.permissions||{},a=u?.allowedSystems||[];return permissionAliases(id).some(k=>p[k]===true||a.includes(k))}
 function isBudgetSystem(s){const id=String(s?.id||"").toLowerCase(),name=String(s?.name||s?.title||"");return id.includes("budget")||name.includes("經費管理");}
 function canUse(s){if(!s.enabled)return false;if(profile?.role==="assistant"&&isBudgetSystem(s))return false;if(profile.role==="admin")return true;return hasPermission(profile,s.id)||s.type==="shared"&&profile.allShared===true}
-function renderSystems(){const list=systems.filter(canUse);$("systemCount").textContent=`可使用 ${list.length} 套系統`;$("systemGrid").innerHTML=renderHomeCards(list);$("emptySystems").classList.toggle("hidden",list.length>0)}
+function renderSystems(){const list=systems.filter(canUse);if(["admin","teacher","assistant"].includes(profile?.role)&&!list.some(s=>s.id==="nasStorage"))list.push({id:"nasStorage",name:"NAS 儲存空間",description:"瀏覽與上傳 NAS 檔案，設定資料夾的協作權限。",url:"./nas-storage/index.html",icon:"🗂️",enabled:true});$("systemCount").textContent=`可使用 ${list.length} 套系統`;$("systemGrid").innerHTML=renderHomeCards(list);$("emptySystems").classList.toggle("hidden",list.length>0)}
 function renderAdmin(){
   if(profile?.role!=="admin")return;
   $("usersList").innerHTML=users.filter(u=>u.role!=="assistant").map(u=>{
@@ -216,4 +216,5 @@ async function deleteResource(path){const f=resourceFiles.find(x=>x.path===path)
 
 function closeModal(){$("modal").classList.add("hidden");$("modalForm").innerHTML=""}function toast(msg){$("toast").textContent=msg;$("toast").classList.remove("hidden");clearTimeout(window.__toast);window.__toast=setTimeout(()=>$("toast").classList.add("hidden"),3000)}
 bind();
+
 

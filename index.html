@@ -6,7 +6,7 @@
   <title>明新科技大學｜資源教室行政平台</title>
   <meta name="description" content="明新科技大學資源教室行政平台入口網站">
   <link rel="stylesheet" href="./style.css?v=3.3.3">
-  <link rel="stylesheet" href="./portal-home-design.css?v=20261209">
+  <link rel="stylesheet" href="./portal-home-design.css?v=20261230-nas">
 </head>
 <body>
   <div id="loadingScreen" class="loading-screen">
@@ -34,6 +34,7 @@
 
     <nav id="mainNav" class="main-nav hidden" aria-label="主要功能">
       <button class="nav-btn active" data-page="home">系統首頁</button>
+      <a class="nas-entry" href="./nas-storage/index.html">NAS 儲存空間</a>
       <button id="assistantNavBtn" class="nav-btn hidden" data-page="assistants">我的小幫手</button>
       <button id="adminNavBtn" class="nav-btn admin-only hidden" data-page="admin">管理中心</button>
       <button id="resourcesNavBtn" class="nav-btn admin-only hidden" data-page="resources">資料管理</button>
@@ -139,9 +140,10 @@
   </div>
   <div id="toast" class="toast hidden"></div>
 
-  <script type="module" src="./app.js?v=20261209-home-design"></script>
+  <script type="module" src="./app.js?v=20261230-nas"></script>
   <script type="module" src="./project-manual-addon.js?v=1.0.0"></script>
   <script type="module" src="./budget-system-bootstrap.js?v=1.3.0"></script>
   <script type="module" src="./portal-sensitive-access.js?v=20261209-no-exchange"></script>
 </body>
 </html>
+

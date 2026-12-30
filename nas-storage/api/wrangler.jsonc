@@ -1,0 +1,22 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "must-nas-storage-access-test",
+  "main": "src/worker.mjs",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "observability": { "enabled": false },
+  "build": { "command": "node build-assets.mjs" },
+  "assets": { "directory": ".wrangler/public", "binding": "ASSETS", "run_worker_first": true },
+  "vars": {
+    "FIREBASE_PROJECT_ID": "must-resource-center-portal",
+    "ALLOWED_ORIGIN": "https://f00931must-hash.github.io"
+  },
+  "durable_objects": { "bindings": [
+    { "name": "WORKSPACES", "class_name": "NasWorkspace" },
+    { "name": "CATALOG", "class_name": "NasCatalogBridge" }
+  ] },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["NasWorkspace"] },
+    { "tag": "v2", "new_sqlite_classes": ["NasCatalogBridge"] }
+  ]
+}
