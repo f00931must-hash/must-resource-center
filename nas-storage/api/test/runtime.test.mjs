@@ -60,7 +60,31 @@ test('bundled Worker runtime persists folder grants and serializes concurrent up
     assert.equal(files.status, 200); assert.equal((await files.json()).readOnly, true);
     const bytes = await reader.fetch('https://internal/read', { method: 'POST', body: JSON.stringify({ email: actor.email,
       op: 'read_chunk', fileId: 'b'.repeat(64), offset: 0, revision: 'd'.repeat(64) }) });
-    assert.equal(bytes.status, 200); assert.equal(atob((await bytes.json()).data), 'abc'); filesSocket.close();
+    assert.equal(bytes.status, 200); assert.equal(atob((await bytes.json()).data), 'abc');
+    const filesClosed = new Promise(resolve => filesSocket.addEventListener('close', resolve)); filesSocket.close(); await filesClosed;
+    const v3 = await reader.fetch('https://internal/socket', { headers: { Upgrade: 'websocket', 'X-Nas-Catalog-Protocol': '3' } });
+    assert.equal(v3.status, 101); const controlsSocket = v3.webSocket; controlsSocket.accept();
+    controlsSocket.addEventListener('message', event => {
+      const request = JSON.parse(event.data);
+      if (request.op === 'open_shared') controlsSocket.send(JSON.stringify({ id: request.id, folderId: 'a'.repeat(64), name: 'Scoped folder', privatePath: 'never-forward' }));
+      else if (request.op === 'create_folder') controlsSocket.send(JSON.stringify({ id: request.id, nativeId: request.nativeId, name: request.name }));
+      else if (request.op === 'list_entries') {
+        assert.equal(request.scope, 'e'.repeat(64));
+        controlsSocket.send(JSON.stringify({ id: request.id, folderId: request.folderId, name: 'Scoped folder', share: 'Test share', entries: [], offset: 0, version: 'c'.repeat(64), nextOffset: null }));
+      }
+    });
+    const controlCall = async input => { const r = await reader.fetch('https://internal/command', { method:'POST', body:JSON.stringify({ email:actor.email, ...input }) }); return { status:r.status, data:await r.json() }; };
+    const opened = await controlCall({ op:'open_shared', nativeId:'e'.repeat(64) }); assert.equal(opened.status,200); assert.equal('privatePath' in opened.data,false);
+    assert.equal((await controlCall({ op:'create_folder', nativeId:'e'.repeat(64), folderId:'a'.repeat(64), name:'Created' })).data.name,'Created');
+    assert.equal((await controlCall({ op:'list_entries', scope:'e'.repeat(64), folderId:'a'.repeat(64), offset:0, version:null })).status,200);
+    const ownerActor = { ...actor, membershipVersion:1 };
+    const managedCall = async input => { const r = await stub.fetch('https://internal/command',{ method:'POST', body:JSON.stringify({ actor:ownerActor, input }) }); return { status:r.status,data:await r.json() }; };
+    const prepared = await managedCall({ op:'managed_prepare', folderId:'f_12345678-1234-1234-1234-123456789abc', parentId:'a'.repeat(64), name:'Native', mode:'create_folder' });
+    assert.equal(prepared.status,200);
+    const nativeFolder = await managedCall({ op:'managed_finish', folderId:prepared.data.folder.id, nativeId:prepared.data.nativeId, name:'Native' });
+    assert.equal(nativeFolder.data.folder.source,'nas');
+    assert.equal((await managedCall({ op:'managed_list' })).data.folders.length,1);
+    controlsSocket.close();
     // Exercise the real production certificate-fetch path on the pinned runtime.
     // This locally signed fixture intentionally has no valid Google signature.
     const { privateKey } = await generateKeyPair('RS256'), now = Math.floor(Date.now() / 1000);

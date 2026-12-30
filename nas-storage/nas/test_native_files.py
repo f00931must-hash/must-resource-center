@@ -21,7 +21,7 @@ class NativeSMB:
     def info(self, parts):
         node = self.nodes[parts]
         return SimpleNamespace(st_ino=node.get('ino', 1), st_size=node.get('size', len(node.get('data', b''))),
-            st_mtime_ns=node.get('mtime', 1000000000), st_ctime_ns=1, st_file_attributes=self.attributes.get(parts, 0))
+            st_mtime_ns=node.get('mtime', 1000000000), st_ctime_ns=node.get('created',1), st_dev=1, st_file_attributes=self.attributes.get(parts, 0))
     def stat(self, path, **options): return self.info(self.parts(path))
     def scandir(self, path, **options):
         parts = self.parts(path); self.scans.append(parts)

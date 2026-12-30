@@ -69,6 +69,6 @@ test('every browse and download segment rechecks portal enabled state; helpers r
   const download = () => req('/v1/nas-file-chunk', { fileId: 'b'.repeat(64), offset: 0, revision: 'c'.repeat(64) });
   assert.equal((await handler(browse())).status, 200); assert.equal((await handler(download())).status, 200);
   enabled = false; await assert.rejects(() => handler(download()), { code: 'portal_access_denied' });
-  enabled = true; role = 'assistant'; await assert.rejects(() => handler(browse()), { code: 'nas_assistant_not_enabled' });
+  enabled = true; role = 'assistant'; await assert.rejects(() => handler(browse()), { code: 'access_denied' });
   assert.equal(calls, 2);
 });

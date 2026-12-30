@@ -1,3 +1,4 @@
+import { portalControls } from './portal-controls.mjs';
 import { getApps, initializeApp } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js';
 import { getAuth, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signOut } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js';
 import { firebaseConfig } from '../firebase-config.js';
@@ -14,8 +15,18 @@ const api = apiClient(async () => {
   if (auth.currentUser?.uid !== user.uid) throw new Error('登入帳號已變更。');
   return token;
 });
+const managed = portalControls({ api, run: action => nativeRun(action), context: () => ({ session, epoch }),
+  currentFolder: () => nasTrail.at(-1),
+  refreshNas: (signal, home = false) => home ? loadNas(signal) : nasTrail.length ? loadEntries(signal) : loadNas(signal),
+  open: async (folder, signal) => {
+    const result = await api('/v1/managed-open', 'POST', { workspaceId: folder.id }, signal);
+    if (signal.aborted) return;
+    $('nativeSection').hidden = false;
+    nasTrail = [{ id: result.folderId, name: result.name, workspaceId: folder.id }]; await loadEntries(signal);
+  }
+});
 function clear() {
-  session = null; folders = []; selected = null;
+  managed.reset(); session = null; folders = []; selected = null;
   $('workspace').hidden = true; $('workspace').disabled = true;
   $('folders').replaceChildren(); $('members').replaceChildren(); $('details').hidden = true;
   $('nasFolders').replaceChildren(); $('nasStatus').textContent = '尚未查詢 NAS。';
@@ -23,6 +34,7 @@ function clear() {
   $('nasCrumbs').replaceChildren(); $('nasPages').replaceChildren();
 }
 function nativeNavigation() {
+  managed.navigation();
   $('nasCrumbs').replaceChildren();
   const home = document.createElement('button'); home.textContent = 'NAS 首頁';
   home.onclick = () => nativeRun(signal => loadNas(signal)); $('nasCrumbs').append(home);
@@ -39,6 +51,7 @@ async function nativeRun(action) {
   catch (error) {
     if (snapshot !== epoch) return;
     $('nasStatus').textContent = error.name === 'AbortError' ? '下載已取消，未產生下載檔案。' : error.message || 'NAS 操作失敗。';
+    status($('nasStatus').textContent);
     if (error.status === 401 || error.code === 'portal_access_denied') { clear(); status(error.message); }
   } finally { if (snapshot === epoch) { busy = false; $('workspace').disabled = !session; } }
 }
@@ -47,7 +60,9 @@ async function downloadNative(file, signal, snapshot) {
   const abort = () => current.abort(); signal.addEventListener('abort', abort, { once: true });
   $('cancelDownload').hidden = false;
   try {
-    const blob = await collectDownload(api, file, current.signal, percent => {
+    const workspaceId = nasTrail.at(-1)?.workspaceId;
+    const scopedApi = workspaceId ? (path, method, payload, signal) => api(path, method, { ...payload, workspaceId }, signal) : api;
+    const blob = await collectDownload(scopedApi, file, current.signal, percent => {
       if (epoch === snapshot) $('nasStatus').textContent = '正在下載「' + file.name + '」：' + percent + '%';
     });
     if (epoch !== snapshot || signal.aborted || current.signal.aborted) return;
@@ -64,13 +79,13 @@ async function loadEntries(signal, offset = 0, version = null, snapshot = epoch)
   const folder = nasTrail.at(-1); if (!folder) return loadNas(signal, snapshot);
   $('nasFolders').replaceChildren(); $('nasPages').replaceChildren(); nativeNavigation();
   $('nasStatus').textContent = '正在確認資料夾權限並讀取內容…';
-  const result = await api('/v1/nas-entries', 'POST', { folderId: folder.id, offset, version }, signal);
+  const result = await api('/v1/nas-entries', 'POST', { folderId: folder.id, offset, version, ...(folder.workspaceId ? { workspaceId: folder.workspaceId } : {}) }, signal);
   if (snapshot !== epoch || signal.aborted) return;
   $('nasStatus').textContent = result.entries.length ? '第 ' + (offset + 1) + '–' + (offset + result.entries.length) + ' 項' : '目前沒有可讀取的項目。';
   for (const entry of result.entries) {
     const item = document.createElement('div'); item.className = 'folder';
     const button = document.createElement('button'); button.textContent = (entry.kind === 'folder' ? '📁 ' : '下載：') + entry.name;
-    if (entry.kind === 'folder') button.onclick = () => nativeRun(signal => { nasTrail.push({ id: entry.id, name: entry.name }); return loadEntries(signal); });
+    if (entry.kind === 'folder') button.onclick = () => nativeRun(signal => { nasTrail.push({ id: entry.id, name: entry.name, ...(folder.workspaceId ? { workspaceId: folder.workspaceId } : {}) }); return loadEntries(signal); });
     else {
       button.disabled = !entry.downloadable;
       button.onclick = () => nativeRun((signal, snapshot) => downloadNative(entry, signal, snapshot));
@@ -87,6 +102,7 @@ async function loadEntries(signal, offset = 0, version = null, snapshot = epoch)
   }
 }
 async function loadNas(signal, snapshot = epoch) {
+  if (session?.role === 'assistant') { nasTrail = []; $('nativeSection').hidden = true; $('nasFolders').replaceChildren(); nativeNavigation(); return; }
   nasTrail = []; $('nasPages').replaceChildren(); nativeNavigation();
   $('nasFolders').replaceChildren(); $('nasStatus').textContent = '正在確認 NAS 連線與資料夾權限…';
   try {
@@ -200,7 +216,7 @@ onAuthStateChanged(auth, async user => {
   try {
     const next = await api('/v1/session', 'GET', undefined, cancel.signal), items = await load(cancel.signal);
     if (epoch !== snapshot) return;
-    session = next; folders = items; render(); $('workspace').disabled = false; status('已確認登入與資料夾權限。');
+    session = next; folders = items; render(); $('nativeSection').hidden = session.role === 'assistant'; await managed.load(cancel.signal); if (snapshot !== epoch) return; $('workspace').disabled = false; status('已確認登入與資料夾權限。');
     await loadNas(cancel.signal, snapshot);
   } catch (error) { if (epoch === snapshot && error.name !== 'AbortError') status(error.message || '無法連線測試服務。'); }
 });

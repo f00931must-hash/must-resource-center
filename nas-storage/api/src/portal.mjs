@@ -12,6 +12,7 @@ function profile(document, expectedEmail) {
   const fields = document.fields;
   // Only a fixed, minimal set of portal fields reaches the storage service.
   return { email: value(fields.email), role: value(fields.role), enabled: value(fields.enabled),
+    revision: typeof document.updateTime === 'string' ? document.updateTime : null,
     ownerEmail: value(fields.ownerEmail), createdAt: value(fields.createdAt), displayName: value(fields.displayName) || '' };
 }
 export function portalReader(projectId, transport = fetch) {

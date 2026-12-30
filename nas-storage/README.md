@@ -1,6 +1,6 @@
 # 入口 NAS 儲存空間：第一階段操作與權限原型
 
-目前已由使用者確認 NAS 原有資料夾清單可見。本輪接上唯讀導覽及每檔最多 25 MiB 的分段下載，仍待更新 NAS reader 後實機驗收；建立、上傳、原資料夾委派尚未開放。最新進度與操作以 [NATIVE_CATALOG_SETUP.md](./NATIVE_CATALOG_SETUP.md) 最上方更新為準，以下較早紀錄保留供追溯。
+目前已由使用者確認 NAS 瀏覽及下載正常。本輪新增真正 NAS 子資料夾建立、原有資料夾加入分享管理、小家長查看／下載授權及取消，以及其他老師的網頁首次綁定（不需容器指令或金鑰）。上傳／刪除與正式入口發布仍未開放。本輪新增功能尚待更新 reader 後實機驗證，最新操作以 [PORTAL_CONTROLS_SETUP.md](./PORTAL_CONTROLS_SETUP.md) 為準；下方為較早紀錄。
 
 目前 Google 登入已由使用者驗證。NAS 原有資料夾的唯讀清單程式已加入獨立測試版，仍需設定新的 CATALOG_TOKEN 與 NAS 本機帳號綁定，尚未取得真實 NAS 清單結果。設定與金鑰說明見 [NATIVE_CATALOG_SETUP.md](./NATIVE_CATALOG_SETUP.md)。以下保留早期原型紀錄；測試資料夾不等於原有 NAS 實體資料夾。
 

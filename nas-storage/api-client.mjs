@@ -3,6 +3,13 @@ const messages = {
   sign_in_required: '請先用 Google 登入。', invalid_token: '登入已失效，請重新登入。',
   identity_service_unavailable: '後端暫時無法驗證 Google 登入，請稍後再試；不需要更改帳號或金鑰。',
   nas_not_configured: 'NAS 原有資料夾尚未完成連線設定；下方不會用空清單代替連線狀態。',
+  nas_membership_incomplete: '此小家長帳號缺少授權識別，請先由入口管理者確認帳號設定。',
+  uploads_not_enabled: '上傳功能尚未開放，目前可授權查看與下載。',
+  nas_enrollment_expired: '綁定操作已逾時，請重新送出。',
+  nas_enrollment_invalid: 'NAS 綁定資料無法驗證，請確認帳號與密碼後重新送出。',
+  nas_already_linked: '已有 NAS 綁定；若要更新，請勾選「更新已有的綁定」。',
+  nas_shared_folder_unavailable: '分享的 NAS 資料夾已移動、重建或帳號已更新，請由老師重新加入分享管理。',
+  nas_name_exists: 'NAS 已有相同名稱，請改用另一個名稱；既有資料夾不會被覆蓋。',
   nas_not_connected: 'NAS 唯讀清單服務尚未連線。',
   nas_account_not_linked: '此 Google 帳號尚未在 NAS 本機綁定 NAS 帳號。',
   nas_assistant_not_enabled: 'NAS 原有資料夾目前先供老師驗證；小家長分享尚未啟用。',
@@ -31,7 +38,7 @@ export class ApiError extends Error {
 }
 export function apiClient(tokenProvider, transport = fetch) {
   return async (path, method = 'GET', payload, signal) => {
-    if (!['/v1/session', '/v1/folders', '/v1/shares', '/v1/nas-folders', '/v1/nas-entries', '/v1/nas-file-chunk'].includes(path)) throw new Error('Unsupported endpoint');
+    if (!['/v1/session', '/v1/folders', '/v1/shares', '/v1/nas-folders', '/v1/nas-entries', '/v1/nas-file-chunk', '/v1/nas-enrollment-key', '/v1/nas-enroll', '/v1/managed-folders', '/v1/managed-shares', '/v1/managed-open'].includes(path)) throw new Error('Unsupported endpoint');
     const token = await tokenProvider();
     const response = await transport(API_ORIGIN + path, { method, signal, credentials: 'omit',
       redirect: 'error', cache: 'no-store', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },

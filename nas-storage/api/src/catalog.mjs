@@ -4,6 +4,22 @@ const nameOK = name => typeof name === 'string' && name.length > 0 && name.lengt
 const idOK = id => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id);
 export const CHUNK_SIZE = 128 * 1024, MAX_DOWNLOAD = 25 * 1024 * 1024;
 export function nativeInput(op, data = {}) {
+  const controls = { enrollment_key: [], enroll_web: ['challenge', 'wrappedKey', 'iv', 'ciphertext', 'replace'],
+    create_folder: ['folderId', 'name', 'nativeId'], bind_folder: ['folderId', 'name', 'nativeId'], open_shared: ['nativeId'] };
+  if (Object.hasOwn(controls, op)) {
+    if (Object.keys(data).some(k => !controls[op].includes(k))) fail(400, 'invalid_request');
+    if (op === 'enroll_web') {
+      if (!idOK(data.challenge) || typeof data.replace !== 'boolean' ||
+        !['wrappedKey', 'iv', 'ciphertext'].every(k => typeof data[k] === 'string' && /^[A-Za-z0-9+/]+={0,2}$/.test(data[k])) ||
+        data.wrappedKey.length !== 512 || data.iv.length !== 16 || data.ciphertext.length > 11000) fail(400, 'invalid_request');
+    } else if (op !== 'enrollment_key') {
+      if (!idOK(data.nativeId) || (op !== 'open_shared' && (!idOK(data.folderId) || !nameOK(data.name)))) fail(400, 'invalid_request');
+    }
+    return { op, ...data };
+  }
+  const scope = data.scope; if (scope !== undefined && !idOK(scope)) fail(400, 'invalid_request');
+  data = { ...data }; delete data.scope;
+
   const fields = op === 'list_entries' ? ['folderId', 'offset', 'version'] : op === 'read_chunk' ? ['fileId', 'offset', 'revision'] : [];
   if (!['list_roots', 'list_entries', 'read_chunk'].includes(op) || Object.keys(data).some(k => !fields.includes(k))) fail(400, 'invalid_request');
   if (op === 'list_roots') return { op };
@@ -11,10 +27,10 @@ export function nativeInput(op, data = {}) {
   if (!Number.isSafeInteger(offset) || offset < 0 || !idOK(op === 'list_entries' ? data.folderId : data.fileId)) fail(400, 'invalid_request');
   if (op === 'list_entries') {
     if (offset >= 1000 || offset % 100 || (data.version != null && !idOK(data.version)) || (offset && !idOK(data.version))) fail(400, 'invalid_request');
-    return { op, folderId: data.folderId, offset, version: data.version ?? null };
+    return { op, folderId: data.folderId, offset, version: data.version ?? null, ...(scope ? { scope } : {}) };
   }
   if (!idOK(data.revision) || offset > MAX_DOWNLOAD || offset % CHUNK_SIZE) fail(400, 'invalid_request');
-  return { op, fileId: data.fileId, offset, revision: data.revision };
+  return { op, fileId: data.fileId, offset, revision: data.revision, ...(scope ? { scope } : {}) };
 }
 export function catalogResult(data) {
   if (!nameOK(data?.share) || !Array.isArray(data.folders) || data.folders.length > 100) fail(503, 'nas_invalid_reply');
@@ -24,7 +40,7 @@ export function catalogResult(data) {
     ids.add(folder.id);
     return { id: folder.id, name: folder.name, source: 'nas', permissions: { read: true, upload: false, delete: false } };
   });
-  return { share: data.share, folders, readOnly: true, browseEnabled: data.protocol === 2 };
+  return { share: data.share, folders, readOnly: true, browseEnabled: [2, 3].includes(data.protocol), controlsEnabled: data.protocol === 3 };
 }
 export function entriesResult(data, input) {
   if (data?.folderId !== input.folderId || !nameOK(data?.name) || !nameOK(data?.share) || !idOK(data.version) ||
@@ -53,6 +69,23 @@ export function chunkResult(data, input) {
       data.eof !== (input.offset + decoded.length === data.size)) fail(503, 'nas_invalid_reply');
   return { fileId: data.fileId, name: data.name, revision: data.revision, offset: data.offset, size: data.size, data: data.data, eof: data.eof };
 }
+export function controlsResult(data, input) {
+  if (input.op === 'enrollment_key') {
+    if (!idOK(data.challenge) || typeof data.linked !== 'boolean' || typeof data.publicKey !== 'string' ||
+      !/^[A-Za-z0-9+/]+={0,2}$/.test(data.publicKey) || data.publicKey.length > 1024) fail(503, 'nas_invalid_reply');
+    return { challenge: data.challenge, publicKey: data.publicKey, linked: data.linked };
+  }
+  if (input.op === 'enroll_web') {
+    if (data.linked !== true || !Number.isSafeInteger(data.readableFolders) || data.readableFolders < 0 || data.readableFolders > 100) fail(503, 'nas_invalid_reply');
+    return { linked: true, readableFolders: data.readableFolders };
+  }
+  if (input.op === 'open_shared') {
+    if (!idOK(data.folderId) || !nameOK(data.name)) fail(503, 'nas_invalid_reply');
+    return { folderId: data.folderId, name: data.name };
+  }
+  if (data.nativeId !== input.nativeId || !nameOK(data.name)) fail(503, 'nas_invalid_reply');
+  return { nativeId: data.nativeId, name: data.name };
+}
 export class NasCatalogBridge {
   constructor(ctx) { this.ctx = ctx; this.pending = new Map(); }
   async fetch(request) {
@@ -61,7 +94,8 @@ export class NasCatalogBridge {
       if (request.headers.get('upgrade')?.toLowerCase() === 'websocket') {
         if (sockets.length) return json({ error: 'nas_already_connected' }, 409);
         const pair = new WebSocketPair(), client = pair[0], server = pair[1];
-        this.ctx.acceptWebSocket(server, ['catalog-agent', request.headers.get('X-Nas-Catalog-Protocol') === '2' ? 'catalog-v2' : 'catalog-v1']);
+        const protocol = request.headers.get('X-Nas-Catalog-Protocol');
+        this.ctx.acceptWebSocket(server, ['catalog-agent', ...(['2', '3'].includes(protocol) ? ['catalog-v2'] : ['catalog-v1']), ...(protocol === '3' ? ['catalog-v3'] : [])]);
         return new Response(null, { status: 101, webSocket: client });
       }
       if (request.method !== 'POST') fail(405, 'method_not_allowed');
@@ -70,6 +104,7 @@ export class NasCatalogBridge {
       const { email, op = 'list_roots', ...args } = data, input = nativeInput(op, args);
       if (!sockets.length) fail(503, 'nas_not_connected');
       if (op !== 'list_roots' && !this.ctx.getWebSockets('catalog-v2').includes(sockets[0])) fail(503, 'nas_reader_update_required');
+      if ((!['list_roots', 'list_entries', 'read_chunk'].includes(op) || input.scope) && !this.ctx.getWebSockets('catalog-v3').includes(sockets[0])) fail(503, 'nas_reader_update_required');
       if (this.pending.size >= 4) fail(429, 'nas_busy');
       const id = crypto.randomUUID();
       return await new Promise(resolve => {
@@ -92,13 +127,13 @@ export class NasCatalogBridge {
       if (!this.pending.has(id)) return;
       if (message.error) {
         const errors = new Set(['nas_account_not_linked', 'nas_access_denied', 'nas_unavailable', 'nas_folder_limit', 'nas_invalid_handle',
-          'nas_handle_expired', 'nas_invalid_request', 'nas_entry_limit', 'nas_directory_changed', 'nas_file_changed', 'nas_download_limit']);
+          'nas_busy', 'nas_enrollment_expired', 'nas_enrollment_invalid', 'nas_already_linked', 'nas_shared_folder_unavailable', 'nas_name_exists', 'nas_handle_expired', 'nas_invalid_request', 'nas_entry_limit', 'nas_directory_changed', 'nas_file_changed', 'nas_download_limit']);
         if (!errors.has(message.error)) throw new Error('invalid');
         const status = message.error === 'nas_access_denied' ? 403 : ['nas_handle_expired', 'nas_directory_changed', 'nas_file_changed'].includes(message.error) ? 409 : message.error === 'nas_download_limit' ? 413 : 503;
         this.settle(id, json({ error: message.error }, status)); return;
       }
       const input = this.pending.get(id).input;
-      const result = input.op === 'list_roots' ? catalogResult(message) : input.op === 'list_entries' ? entriesResult(message, input) : chunkResult(message, input);
+      const result = input.op === 'list_roots' ? catalogResult(message) : input.op === 'list_entries' ? entriesResult(message, input) : input.op === 'read_chunk' ? chunkResult(message, input) : controlsResult(message, input);
       this.settle(id, json(result));
     } catch {
       socket.close(1008, 'Invalid catalog reply');

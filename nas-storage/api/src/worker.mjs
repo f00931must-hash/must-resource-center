@@ -1,3 +1,5 @@
+import { managedCommand } from './managed.mjs';
+import { controlsService } from './controls-service.mjs';
 import { principal } from '../../folder-policy.mjs';
 import { verifier, bearer } from './auth.mjs';
 import { portalReader } from './portal.mjs';
@@ -5,13 +7,13 @@ import { command } from './workspace.mjs';
 import { fail, json, failure } from './errors.mjs';
 import { nativeInput } from './catalog.mjs';
 export { NasCatalogBridge } from './catalog.mjs';
-const allowed = new Set(['/v1/session', '/v1/folders', '/v1/shares', '/v1/nas-folders', '/v1/nas-entries', '/v1/nas-file-chunk']);
+const allowed = new Set(['/v1/session', '/v1/folders', '/v1/shares', '/v1/nas-folders', '/v1/nas-entries', '/v1/nas-file-chunk', '/v1/nas-enrollment-key', '/v1/nas-enroll', '/v1/managed-folders', '/v1/managed-shares', '/v1/managed-open']);
 async function body(request) {
   if (!(request.headers.get('content-type') || '').startsWith('application/json')) fail(415, 'json_required');
   const reader = request.body?.getReader(); if (!reader) fail(400, 'invalid_request');
   let length = 0; const chunks = [];
   while (true) { const { done, value } = await reader.read(); if (done) break;
-    length += value.length; if (length > 4096) { await reader.cancel(); fail(413, 'request_too_large'); } chunks.push(value); }
+    length += value.length; if (length > (new URL(request.url).pathname === '/v1/nas-enroll' ? 16384 : 4096)) { await reader.cancel(); fail(413, 'request_too_large'); } chunks.push(value); }
   const bytes = new Uint8Array(length); let offset = 0;
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
   try { const data = JSON.parse(new TextDecoder().decode(bytes));
@@ -23,11 +25,13 @@ export function service({ verify, portal, workspaces, catalog = async () => fail
     const url = new URL(request.url);
     if (url.search) fail(400, 'query_not_supported');
     if (!allowed.has(url.pathname)) fail(404, 'not_found');
-    const methods = ['/v1/session', '/v1/nas-folders'].includes(url.pathname) ? ['GET'] : ['/v1/nas-entries', '/v1/nas-file-chunk'].includes(url.pathname) ? ['POST'] : url.pathname === '/v1/folders' ? ['GET', 'POST'] : ['PUT', 'DELETE'];
+    const methods = ['/v1/session', '/v1/nas-folders'].includes(url.pathname) ? ['GET'] : ['/v1/nas-entries', '/v1/nas-file-chunk', '/v1/nas-enrollment-key', '/v1/nas-enroll', '/v1/managed-open'].includes(url.pathname) ? ['POST'] : ['/v1/folders', '/v1/managed-folders'].includes(url.pathname) ? ['GET', 'POST'] : ['PUT', 'DELETE'];
     if (!methods.includes(request.method)) fail(405, 'method_not_allowed');
     const token = bearer(request), identity = await verify(token);
     const record = await portal.user(identity.email, token), actor = principal(identity, record);
     if (!actor) fail(403, 'portal_access_denied');
+    const controlled = await controlsService({ request, actor, token, portal, catalog, workspaces, body });
+    if (controlled) return controlled;
     if (url.pathname.startsWith('/v1/nas-')) {
       if (actor.role === 'assistant') fail(403, 'nas_assistant_not_enabled');
       const op = url.pathname === '/v1/nas-folders' ? 'list_roots' : url.pathname === '/v1/nas-entries' ? 'list_entries' : 'read_chunk';
@@ -113,7 +117,7 @@ export default {
 export class NasWorkspace {
   constructor(ctx) { this.ctx = ctx; }
   async fetch(request) {
-    try { const { actor, input, target } = await request.json(); return json(await command(this.ctx.storage, actor, input, target)); }
+    try { const { actor, input, target } = await request.json(); return json(await (input.op?.startsWith('managed_') ? managedCommand : command)(this.ctx.storage, actor, input, target)); }
     catch (error) { return failure(error); }
   }
 }

@@ -11,6 +11,7 @@ export function principal(identity, record) {
   if (record.role === 'assistant' && !validEmail(record.ownerEmail)) return null;
   return Object.freeze({ uid: identity.uid, email: identity.email, role: record.role,
     ownerEmail: record.role === 'assistant' ? record.ownerEmail : identity.email,
+    membershipRevision: typeof record.revision === 'string' ? record.revision : null,
     membershipVersion: timestamp(record.createdAt) });
 }
 export function isOwner(actor, folder) {

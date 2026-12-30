@@ -1,4 +1,4 @@
-"""NAS-local, read-only SMB folder catalogue. No upload/download/write API."""
+"""NAS portal reader and scoped folder controls; credentials remain NAS-local."""
 import argparse
 import asyncio
 import base64
@@ -19,6 +19,10 @@ import tempfile
 import time
 import uuid
 import warnings
+
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa, padding
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 import smbclient
 from smbprotocol.open import CreateOptions, DirectoryAccessMask, FilePipePrinterAccessMask
@@ -108,7 +112,7 @@ def load_config(path):
     try:
         info = os.fstat(fd)
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                or info.st_mode & 0o077 or info.st_size > 65536):
+                or info.st_mode & 0o077 or info.st_size > 524288):
             raise ValueError("Config must be an owner-only regular file")
         with os.fdopen(fd, "r", encoding="utf-8", closefd=False) as stream:
             return validate(json.load(stream))
@@ -118,6 +122,9 @@ def load_config(path):
 
 def save_config(path, config):
     validate(config)
+    serialized = json.dumps(config, ensure_ascii=False)
+    if len(serialized.encode("utf-8")) > 524288:
+        raise ValueError("Private settings capacity exceeded")
     path = Path(path)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     parent = path.parent.lstat()
@@ -129,7 +136,7 @@ def save_config(path, config):
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
             temporary = stream.name
             os.fchmod(stream.fileno(), 0o600)
-            json.dump(config, stream, ensure_ascii=False)
+            stream.write(serialized)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)
@@ -145,16 +152,17 @@ class CatalogReader:
         self.smb = smb
         self.clock = clock
         self.handles = OrderedDict()
+        self.scope = None
 
     def remember(self, email, parts, kind, revision=None, handle_id=None):
         account = self.config["accounts"][email]
         if not 1 <= len(parts) <= 16 or not all(component(p) for p in parts):
             raise CatalogError("nas_invalid_handle")
-        raw = json.dumps([account["binding_id"], email, list(parts), kind, revision], ensure_ascii=False)
+        raw = json.dumps([account["binding_id"], email, list(parts), kind, revision, self.scope], ensure_ascii=False)
         handle_id = handle_id or hashlib.sha256(raw.encode()).hexdigest()
         key = (email, handle_id)
         self.handles[key] = {"binding": account["binding_id"], "parts": tuple(parts), "kind": kind,
-                             "revision": revision, "expires": self.clock() + 900}
+                             "revision": revision, "scope": self.scope, "expires": self.clock() + 900}
         self.handles.move_to_end(key)
         while len(self.handles) > 4096:
             self.handles.popitem(last=False)
@@ -168,7 +176,7 @@ class CatalogReader:
             raise CatalogError("nas_account_not_linked")
         handle = self.handles.get((email, handle_id))
         if (handle is None or handle["expires"] <= self.clock() or handle["kind"] != kind
-                or handle["binding"] != account["binding_id"]):
+                or handle["binding"] != account["binding_id"] or handle.get("scope") != self.scope):
             raise CatalogError("nas_handle_expired")
         if not all(component(p) for p in handle["parts"]):
             raise CatalogError("nas_invalid_handle")
@@ -358,34 +366,186 @@ class CatalogReader:
             self.smb.reset_connection_cache(connection_cache=cache, fail_on_error=False)
 
 
+
+class PortalReader(CatalogReader):
+    def __init__(self, config, config_path, smb=smbclient, clock=time.monotonic):
+        super().__init__(config, smb, clock)
+        self.config_path = config_path
+        self.challenges = {}
+        self.private_key = None
+
+    def enrollment_key(self, email):
+        if not email_address(email):
+            raise CatalogError("nas_invalid_request")
+        self.challenges = {key: item for key, item in self.challenges.items() if item["expires"] > self.clock()}
+        if len(self.challenges) >= 20:
+            raise CatalogError("nas_busy")
+        if self.private_key is None:
+            self.private_key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+        challenge = uuid.uuid4().hex + uuid.uuid4().hex
+        self.challenges[challenge] = {"email": email, "expires": self.clock() + 120}
+        public = self.private_key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+        return {"challenge": challenge, "publicKey": base64.b64encode(public).decode(), "linked": email in self.config["accounts"]}
+
+    def enroll_web(self, email, challenge, wrapped_key, iv, ciphertext, replace):
+        item = self.challenges.pop(challenge, None)
+        if item is None or item["email"] != email or item["expires"] <= self.clock():
+            raise CatalogError("nas_enrollment_expired")
+        try:
+            key = self.private_key.decrypt(base64.b64decode(wrapped_key, validate=True),
+                padding.OAEP(mgf=padding.MGF1(algorithm=hashes.SHA256()), algorithm=hashes.SHA256(), label=None))
+            nonce = base64.b64decode(iv, validate=True)
+            encrypted = base64.b64decode(ciphertext, validate=True)
+            if len(key) != 32 or len(nonce) != 12 or len(encrypted) > 8192:
+                raise ValueError()
+            data = json.loads(AESGCM(key).decrypt(nonce, encrypted, (email + "\0" + challenge).encode()))
+            if (set(data) != {"email", "challenge", "username", "password"} or data["email"] != email
+                    or data["challenge"] != challenge):
+                raise ValueError()
+        except Exception:
+            raise CatalogError("nas_enrollment_invalid") from None
+        if email in self.config["accounts"] and replace is not True:
+            raise CatalogError("nas_already_linked")
+        # Keep all unrelated bindings/managed folders, and never persist until
+        # this exact native account passes an encrypted SMB access check.
+        updated = json.loads(json.dumps(self.config))
+        updated["accounts"][email] = {"username": data["username"], "password": data["password"], "binding_id": uuid.uuid4().hex}
+        try:
+            validate(updated)
+        except Exception:
+            raise CatalogError("nas_enrollment_invalid") from None
+        count = len(CatalogReader(updated, self.smb).list_roots(email)["folders"])
+        save_config(self.config_path, updated)
+        self.config = updated
+        self.handles.clear()
+        return {"linked": True, "readableFolders": count}
+
+    def managed_record(self, email, native_id):
+        if not isinstance(native_id, str) or not re.fullmatch(r"[a-f0-9]{64}", native_id):
+            raise CatalogError("nas_invalid_request")
+        record = self.config.get("managed", {}).get(native_id)
+        account = self.config["accounts"].get(email)
+        if (not record or not account or record.get("owner") != email or record.get("binding") != account["binding_id"]
+                or not isinstance(record.get("parts"), list) or not 1 <= len(record["parts"]) <= 16
+                or not all(component(p) for p in record["parts"]) or type(record.get("inode")) is not int or record["inode"] <= 0):
+            raise CatalogError("nas_shared_folder_unavailable")
+        return record
+
+    @contextmanager
+    def native(self, email):
+        with super().native(email) as (root, options), ExitStack() as locks:
+            if self.scope:
+                record = self.managed_record(email, self.scope)
+                path = self.guarded_directories(locks, root, record["parts"], options)
+                info = self.smb.stat(path, follow_symlinks=False, **options)
+                if (info.st_ino, info.st_ctime_ns, info.st_dev) != (record["inode"], record.get("created"), record.get("device")):
+                    raise CatalogError("nas_shared_folder_unavailable")
+            yield root, options
+
+    def resolve(self, email, handle_id, kind):
+        handle = super().resolve(email, handle_id, kind)
+        if self.scope:
+            parts = tuple(self.managed_record(email, self.scope)["parts"])
+            if handle["parts"][:len(parts)] != parts:
+                raise CatalogError("nas_access_denied")
+        return handle
+
+    def open_shared(self, email, native_id):
+        record = self.managed_record(email, native_id)
+        self.scope = native_id
+        try:
+            with self.native(email):
+                folder = self.remember(email, record["parts"], "folder")
+            return {"folderId": folder, "name": record["parts"][-1]}
+        finally:
+            self.scope = None
+
+    def manage_folder(self, email, folder_id, name, native_id, create):
+        if not re.fullmatch(r"[a-f0-9]{64}", native_id or "") or (create and not component(name)):
+            raise CatalogError("nas_invalid_request")
+        if native_id in self.config.get("managed", {}):
+            record = self.managed_record(email, native_id)
+            # A retry may return only an already bound directory, never adopt
+            # a directory which happens to exist after an interrupted create.
+            self.open_shared(email, native_id)
+            return {"nativeId": native_id, "name": record["parts"][-1]}
+        if len(self.config.get("managed", {})) >= 100:
+            raise CatalogError("nas_folder_limit")
+        parent = self.resolve(email, folder_id, "folder")
+        parts = (*parent["parts"], name) if create else parent["parts"]
+        if len(parts) > 16:
+            raise CatalogError("nas_invalid_request")
+        with self.native(email) as (root, options), ExitStack() as guards:
+            path = self.guarded_directories(guards, root, parent["parts"], options)
+            if create:
+                path += "\\" + name
+                try:
+                    self.smb.mkdir(path, **options)  # Exclusive FILE_CREATE; no exist_ok, overwrite or ACL changes.
+                except OSError as error:
+                    if getattr(error, "errno", None) == errno.EEXIST or getattr(error, "ntstatus", None) == 0xC0000035:
+                        raise CatalogError("nas_name_exists") from None
+                    raise
+            path = self.guarded_directories(guards, root, parts, options)
+            info = self.smb.stat(path, follow_symlinks=False, **options)
+            inode = info.st_ino
+            if type(inode) is not int or inode <= 0:
+                raise CatalogError("nas_shared_folder_unavailable")
+            # These paths and native credentials stay in the private /config
+            # volume. Cloudflare stores only opaque references and portal ACLs.
+            updated = json.loads(json.dumps(self.config))
+            updated.setdefault("managed", {})[native_id] = {"owner": email, "binding": self.config["accounts"][email]["binding_id"],
+                                                          "parts": list(parts), "inode": inode, "created": info.st_ctime_ns, "device": info.st_dev}
+            save_config(self.config_path, updated)
+            self.config = updated
+        return {"nativeId": native_id, "name": parts[-1]}
+
+    def execute(self, request):
+        email, op = request["subject"], request["op"]
+        if op == "enrollment_key": return self.enrollment_key(email)
+        if op == "enroll_web":
+            return self.enroll_web(email, request["challenge"], request["wrappedKey"], request["iv"], request["ciphertext"], request["replace"])
+        if op in ("create_folder", "bind_folder"):
+            return self.manage_folder(email, request["folderId"], request["name"], request["nativeId"], op == "create_folder")
+        if op == "open_shared": return self.open_shared(email, request["nativeId"])
+        self.scope = request.get("scope")
+        try:
+            if op == "list_roots": return {**self.list_roots(email), "protocol": 3}
+            if op == "list_entries": return self.list_entries(email, request["folderId"], request["offset"], request["version"])
+            if op == "read_chunk": return self.read_chunk(email, request["fileId"], request["offset"], request["revision"])
+            raise CatalogError("nas_invalid_request")
+        finally:
+            self.scope = None
+
+
 async def serve(config_path):
     delay = 2
     while True:
         try:
             config = load_config(config_path)
-            reader = CatalogReader(config)
-            async with connect(BRIDGE, additional_headers={"Authorization": "Bearer " + config["token"], "X-Nas-Catalog-Protocol": "2"},
-                               max_size=4096, ping_interval=20, ping_timeout=20, open_timeout=10) as socket:
-                print("Read-only NAS catalogue connected.", flush=True)
+            reader = PortalReader(config, config_path)
+            async with connect(BRIDGE, additional_headers={"Authorization": "Bearer " + config["token"], "X-Nas-Catalog-Protocol": "3"},
+                               max_size=16384, ping_interval=20, ping_timeout=20, open_timeout=10) as socket:
+                print("NAS portal controls connected (protocol 3).", flush=True)
                 delay = 2
                 async for raw in socket:
                     try:
                         request = json.loads(raw)
                         allowed = {"list_roots": set(), "list_entries": {"folderId", "offset", "version"},
-                                   "read_chunk": {"fileId", "offset", "revision"}}
-                        if (not isinstance(request, dict) or request.get("op") not in allowed
-                                or set(request) != {"op", "id", "subject"} | allowed[request["op"]]
+                                   "read_chunk": {"fileId", "offset", "revision"}, "enrollment_key": set(),
+                                   "enroll_web": {"challenge", "wrappedKey", "iv", "ciphertext", "replace"},
+                                   "create_folder": {"folderId", "name", "nativeId"}, "bind_folder": {"folderId", "name", "nativeId"},
+                                   "open_shared": {"nativeId"}}
+                        keys = set(request) if isinstance(request, dict) else set()
+                        expected = {"op", "id", "subject"} | allowed.get(request.get("op"), set()) if isinstance(request, dict) else set()
+                        if isinstance(request, dict) and request.get("op") in ("list_entries", "read_chunk") and "scope" in keys:
+                            expected.add("scope")
+                        if (not isinstance(request, dict) or request.get("op") not in allowed or keys != expected
                                 or not email_address(request["subject"])
                                 or not re.fullmatch(r"[a-f0-9-]{36}", request["id"])):
                             await socket.close(1008, "Unsupported catalogue request")
                             break
                         try:
-                            if request["op"] == "list_roots":
-                                result = await asyncio.to_thread(reader.list_roots, request["subject"])
-                            elif request["op"] == "list_entries":
-                                result = await asyncio.to_thread(reader.list_entries, request["subject"], request["folderId"], request["offset"], request["version"])
-                            else:
-                                result = await asyncio.to_thread(reader.read_chunk, request["subject"], request["fileId"], request["offset"], request["revision"])
+                            result = await asyncio.to_thread(reader.execute, request)
                             reply = {"id": request["id"], **result}
                         except CatalogError as error:
                             reply = {"id": request["id"], "error": str(error)}
