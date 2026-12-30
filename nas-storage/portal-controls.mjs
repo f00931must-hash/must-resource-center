@@ -1,3 +1,4 @@
+import { folderIcon } from './location.mjs';
 const $ = id => document.getElementById(id);
 const bytes = value => Uint8Array.from(atob(value), c => c.charCodeAt(0));
 const b64 = value => btoa(String.fromCharCode(...new Uint8Array(value)));
@@ -31,16 +32,24 @@ export function portalControls({ api, run, context, open, refreshNas, currentFol
     $('linkNas').hidden = session.role === 'assistant';
     $('managedFolders').replaceChildren();
     for (const folder of folders) {
-      const card = document.createElement('div'); card.className = 'folder';
-      const button = document.createElement('button'); button.textContent = '📁 ' + folder.name;
-      button.onclick = () => run(async signal => { await open(folder, signal); }); card.append(button);
+      const card = document.createElement('div'); card.className = 'managed-folder' + (selected === folder.id ? ' active' : '');
+      const button = document.createElement('button'); button.className = 'managed-open'; button.append(folderIcon());
+      const title = document.createElement('strong'); title.textContent = folder.name; button.append(title);
+      button.onclick = () => run(async signal => { selected = folder.id; render(); await open(folder, signal); }); card.append(button);
+      const footer = document.createElement('div'); footer.className = 'managed-footer';
+      const rights = document.createElement('span'); rights.className = 'rights-label';
+      rights.textContent = folder.canShare ? '我管理的資料夾' : folder.permissions.upload ? '可查看・下載・上傳' : '可查看・下載'; footer.append(rights);
       if (folder.canShare) {
-        const share = document.createElement('button'); share.textContent = '設定小家長權限';
-        share.onclick = () => { selected = folder.id; render(); }; card.append(share);
+        const share = document.createElement('button'); share.textContent = '設定權限';
+        share.setAttribute('aria-label', '設定「' + folder.name + '」的小家長權限');
+        share.onclick = () => { selected = folder.id; render(); $('managedDetails').scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }; footer.append(share);
       }
-      $('managedFolders').append(card);
+      card.append(footer); $('managedFolders').append(card);
     }
-    if (!folders.length) $('managedFolders').textContent = session.role === 'assistant' ? '目前沒有老師分享給你的資料夾。' : '尚未加入分享空間。請開啟上方 NAS 資料夾，建立子資料夾或按「分享目前資料夾」。';
+    if (!folders.length) {
+      const note = document.createElement('p'); note.className = 'managed-empty';
+      note.textContent = session.role === 'assistant' ? '目前沒有老師分享給你的資料夾。' : '開啟 NAS 資料夾後，按「新增與分享資料夾」即可開始設定。'; $('managedFolders').append(note);
+    }
     const folder = folders.find(f => f.id === selected && f.canShare);
     $('managedDetails').hidden = !folder; $('managedMembers').replaceChildren();
     if (!folder) return;
