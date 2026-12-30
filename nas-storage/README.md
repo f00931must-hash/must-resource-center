@@ -1,5 +1,7 @@
 # 入口 NAS 儲存空間：第一階段操作與權限原型
 
+後續 Google 登入與 API 已加入獨立測試版，詳見 [LOGIN_SETUP.md](./LOGIN_SETUP.md)。以下保留第一階段紀錄；其中 nasFolders Firestore 集合方案已改為獨立 Durable Object 索引，不需修改現有 Firestore 規則。線上部署及真人登入仍待驗證。
+
 2026-12-30。依老師要求：在入口取代已關閉的 Google Drive 交換空間；老師自行建立資料夾、逐一開給所屬小家長，沿用 Google 登入辨識身分。
 
 ## 目前完成

@@ -1,0 +1,91 @@
+import { principal } from '../../folder-policy.mjs';
+import { verifier, bearer } from './auth.mjs';
+import { portalReader } from './portal.mjs';
+import { command } from './workspace.mjs';
+import { fail, json, failure } from './errors.mjs';
+const allowed = new Set(['/v1/session', '/v1/folders', '/v1/shares']);
+async function body(request) {
+  if (!(request.headers.get('content-type') || '').startsWith('application/json')) fail(415, 'json_required');
+  const reader = request.body?.getReader(); if (!reader) fail(400, 'invalid_request');
+  let length = 0; const chunks = [];
+  while (true) { const { done, value } = await reader.read(); if (done) break;
+    length += value.length; if (length > 4096) { await reader.cancel(); fail(413, 'request_too_large'); } chunks.push(value); }
+  const bytes = new Uint8Array(length); let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
+  try { const data = JSON.parse(new TextDecoder().decode(bytes));
+    if (!data || Array.isArray(data) || typeof data !== 'object') fail(400, 'invalid_request'); return data;
+  } catch { fail(400, 'invalid_request'); }
+}
+export function service({ verify, portal, workspaces }) {
+  return async request => {
+    const url = new URL(request.url);
+    if (url.search) fail(400, 'query_not_supported');
+    if (!allowed.has(url.pathname)) fail(404, 'not_found');
+    const methods = url.pathname === '/v1/session' ? ['GET'] : url.pathname === '/v1/folders' ? ['GET', 'POST'] : ['PUT', 'DELETE'];
+    if (!methods.includes(request.method)) fail(405, 'method_not_allowed');
+    const token = bearer(request), identity = await verify(token);
+    const record = await portal.user(identity.email, token), actor = principal(identity, record);
+    if (!actor) fail(403, 'portal_access_denied');
+    if (url.pathname === '/v1/session') {
+      const assistants = actor.role === 'assistant' ? [] : await portal.assistants(actor.email, token);
+      return json({ email: actor.email, displayName: record.displayName || actor.email, role: actor.role,
+        canCreate: actor.role !== 'assistant', transfersEnabled: false,
+        assistants: assistants.map(member => ({ email: member.email, displayName: member.displayName || member.email })) });
+    }
+    let input = { op: 'list' }, target = null;
+    if (request.method !== 'GET') {
+      const data = await body(request);
+      if (url.pathname === '/v1/folders') {
+        if (Object.keys(data).some(k => k !== 'name')) fail(400, 'unexpected_field');
+        input = { op: 'create', name: data.name };
+      } else {
+        if (Object.keys(data).some(k => !['folderId', 'version', 'email', 'rights'].includes(k))) fail(400, 'unexpected_field');
+        if (actor.role === 'assistant') fail(403, 'access_denied');
+        if (typeof data.folderId !== 'string' || !/^f_[a-f0-9-]{36}$/.test(data.folderId) ||
+            typeof data.email !== 'string' || !/^[^\s@/]+@[^\s@/]+$/.test(data.email) || data.email !== data.email.toLowerCase()) fail(400, 'invalid_share_request');
+        input = { ...data, op: request.method === 'PUT' ? 'grant' : 'revoke' };
+        if (input.op === 'grant') target = await portal.user(data.email, token);
+      }
+    }
+    const result = await workspaces(actor.ownerEmail, actor, input, target);
+    return json(result, input.op === 'create' ? 201 : 200);
+  };
+}
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (!url.pathname.startsWith('/v1/')) {
+      if (request.method !== 'GET' && request.method !== 'HEAD') return json({ error: 'method_not_allowed' }, 405);
+      if (url.pathname === '/') return Response.redirect(url.origin + '/nas-storage/login-test.html', 302);
+      return env.ASSETS ? env.ASSETS.fetch(request) : json({ error: 'not_found' }, 404);
+    }
+    const origin = request.headers.get('origin'), cors = {};
+    if (origin && origin !== env.ALLOWED_ORIGIN && origin !== url.origin) return json({ error: 'origin_denied' }, 403);
+    if (origin) Object.assign(cors, { 'Access-Control-Allow-Origin': origin, 'Vary': 'Origin' });
+    let response;
+    try {
+      if (request.method === 'OPTIONS') {
+        response = new Response(null, { status: 204, headers: {
+          'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+          'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Max-Age': '600' } });
+      } else response = await service({ verify: verifier(env.FIREBASE_PROJECT_ID), portal: portalReader(env.FIREBASE_PROJECT_ID),
+        workspaces: async (ownerEmail, actor, input, target) => {
+          const stub = env.WORKSPACES.get(env.WORKSPACES.idFromName(ownerEmail));
+          const result = await stub.fetch('https://workspace.internal/command', { method: 'POST',
+            body: JSON.stringify({ actor, input, target }) });
+          const data = await result.json(); if (!result.ok) fail(result.status, data.error); return data;
+        }
+      })(request);
+    } catch (error) { response = failure(error); }
+    const headers = new Headers(response.headers); for (const [key, value] of Object.entries(cors)) headers.set(key, value);
+    headers.set('X-Content-Type-Options', 'nosniff'); headers.set('Cache-Control', 'no-store');
+    return new Response(response.body, { status: response.status, headers });
+  }
+};
+export class NasWorkspace {
+  constructor(ctx) { this.ctx = ctx; }
+  async fetch(request) {
+    try { const { actor, input, target } = await request.json(); return json(await command(this.ctx.storage, actor, input, target)); }
+    catch (error) { return failure(error); }
+  }
+}

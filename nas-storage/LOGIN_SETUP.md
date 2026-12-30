@@ -1,0 +1,67 @@
+# Google 登入與資料夾 API 測試部署
+
+2026-12-30。程式已完成本機測試，尚未宣告線上 Google 登入通過。
+
+## 這版新增什麼
+
+- login-test.html / login-test.mjs：使用入口相同 Firebase 專案的 Google 登入；在入口載入時可沿用同一個 Firebase app。同個 Firebase 專案不代表不同網域會自動共用登入狀態，獨立 Worker 測試頁可能仍需選帳號。
+- api-client.mjs：向固定測試 API 送 Firebase SDK 提供的 ID token；不要求使用者複製 TEST_TOKEN，不在 URL、手動儲存區或日誌加入 token。
+- api/：獨立 Cloudflare Worker，驗證 Google 簽章、RS256、kid、專案、issuer、有效時間、Google 登入來源及已驗證 Email；以目前登入者的 ID token 透過 Firestore REST **僅讀取** portalUsers。
+- 分享與資料夾索引改存獨立 Durable Object SQLite 儲存區，不建立 nasFolders Firestore 集合，不需更改現有 Firestore rules。README.md 第一階段中提議 nasFolders 的方案已由本方案取代。
+- 每個老師的工作區獨立，最多 100 個資料夾／每資料夾 20 位小家長。儲存分享使用版本條件與 transaction；版本衝突回 409，需重新整理。
+- 目前「建立資料夾」建立的是測試區的資料夾索引，尚未在 NAS 建立實體目錄；API 未提供任何檔案傳輸路由。
+
+## 已執行驗證
+
+在 nas-storage/api 執行 `npm test`：26 項通過，包含前階段 12 項政策測試、以臨時測試金鑰產生的 JWT 功能驗證、API 權限與並行衝突、客戶端傳送方式、CORS，以及真正 workerd + SQLite Durable Object 執行測試。所有身分與授權資料都是假資料，無正式 Firebase／NAS 網路讀寫。
+
+runtime 測試亦執行 Wrangler dry-run，成功打包。套件鎖檔已產生；Cloudflare 可用 npm ci 安裝。尚未做真實瀏覽器 Google 登入與線上 NAS 傳輸測試。
+
+## Cloudflare 建立獨立測試 Worker
+
+保留既有 must-nas-connection-poc，另建 Worker，設定如下：
+
+| 設定 | 值 |
+| --- | --- |
+| 倉庫 | f00931must-hash/must-resource-center |
+| 分支 | test/nas-storage-controls-20261230 |
+| Worker 名稱 | must-nas-storage-access-test |
+| 根目錄 | /nas-storage/api |
+| Build command | 留空；Wrangler build 會自動執行 build-assets.mjs |
+| Deploy command | npm run deploy |
+
+wrangler.jsonc 已設定獨立 WORKSPACES SQLite Durable Object、portal projectId、入口 Origin、靜態登入頁。沒有 NAS 金鑰、服務帳號金鑰或舊 PoC 綁定；不要填 AGENT_TOKEN 或 TEST_TOKEN。
+
+預期網址為 https://must-nas-storage-access-test.f00931-must.workers.dev 。這只是預期網址，須以 Cloudflare 部署成功後的實際網址為準。若 Worker 名稱或帳戶 workers.dev 子網域不同，先同步 api-client.mjs 的 API_ORIGIN；不可讓一般使用者輸入任意 API 網址接收 token。
+
+靜態頁只打包登入 HTML、兩個前端模組、入口公開 Firebase config。api 原始碼、node_modules、鎖檔與任何 .dev.vars 不放入靜態資源。
+
+## Firebase 可能需補的設定
+
+若在獨立 Worker 網域測試，請在 **must-resource-center-portal → Authentication → Settings → Authorized domains** 加入部署後的 Worker 主機名稱（不含 https://、路徑）。這只設定 Google 登入可使用的網域，不更改老師／學生資料或 Firestore 規則。
+
+若已存在不需重加。不要把其他 Firebase 子系統專案的網域設定誤認為入口專案設定。
+
+## 線上驗證順序
+
+1. 使用入口已有且啟用的老師 Google 帳號登入。API 不接受前端傳入角色／工作區；portalUsers.enabled 必須明確為 true。
+2. 建立一個無敏感名稱的測試資料夾，確認重新整理後仍存在。
+3. 從入口既有「我的小幫手」管理所屬帳號；在此測試空間只對其中一位設定查看／上傳／刪除，再用該帳號確認可見範圍。既有 portalUsers 記錄須有可信 createdAt，缺少時不授權，先回報，勿擅自修改既有帳號資料。
+4. 取消分享、停用、改派的真實測試會影響既有小幫手入口權限；僅對專門測試帳號操作，不拿實際在用帳號停權測試。前述功能已用假資料測試，不能直接等同真人多帳號驗證。
+5. 檔案傳輸仍未開放；此階段不需修改 NAS 容器。
+
+## 權限生命週期限制
+
+每次 API 都會重新讀 portalUsers，不沿用長效的角色快取。helper createdAt 作為授權的成員版本，刪除重建且建立時間改變時，舊分享拒絕。但入口既有規則未強制 createdAt 不可變；改派出去又改回、且 createdAt 沒變時，無法識別未被觀察的歷史變更。正式多人上線前，仍需不可偽造的成員版本或完整撤權事件流程，不能把原型宣告為完成所有撤權情境。
+
+這版驗證 token 簽章和時效，沒有 Firebase Admin SDK 的 checkRevoked 帳號層級撤銷檢查；入口停用以 portalUsers 的即時狀態拒絕。Firebase Authentication 單獨停用／撤銷 refresh token 的生效要求需在正式上線前補齊驗證。已傳出的資料無法收回。
+
+## 回退
+
+正式 main 不變；停止／刪除獨立測試 Worker 即停止本測試。備份分支 backup/nas-controls-before-login-20261230 可回到純操作預覽；不刪任何 Google Drive 歷史資料或 NAS 檔案。測試資料夾／分享 metadata 存於獨立 Worker DO，刪除測試 Worker 的資料前需另行確認是否要保留。
+
+## 官方參考
+
+- https://firebase.google.com/docs/auth/admin/verify-id-tokens
+- https://firebase.google.com/docs/firestore/use-rest-api
+- https://github.com/panva/jose
