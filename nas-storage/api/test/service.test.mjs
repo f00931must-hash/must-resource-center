@@ -102,3 +102,25 @@ test('Firestore reader sends only GET / runQuery under caller token, preserves e
   const redirect = portalReader('demo-test', async () => new Response(null, { status: 302, headers: { Location: 'https://elsewhere.invalid' } }));
   await assert.rejects(() => redirect.user(teacherEmail, 'x'), { status: 503 });
 });
+
+test('legacy portal creation timestamps use stable server creation time without changing source records', async () => {
+  const original = { name: `projects/demo/databases/(default)/documents/portalUsers/${teacherEmail}`,
+    createTime:'2020-01-02T03:04:05.000Z', updateTime:'2026-12-30T01:02:03.000Z',
+    fields:{ email:{stringValue:teacherEmail}, role:{stringValue:'teacher'}, enabled:{booleanValue:true} } };
+  for (const field of [undefined, {timestampValue:'2021-01-01T00:00:00Z'}, {integerValue:'1609459200000'},
+    {doubleValue:1609459200000}, {stringValue:'2021-01-01T00:00:00Z'}, {stringValue:'invalid'}]) {
+    const doc = structuredClone(original); if(field) doc.fields.createdAt=field;
+    const before = structuredClone(doc);
+    const reader = portalReader('demo-test',async()=>Response.json(doc));
+    const record = await reader.user(teacherEmail,'test-token');
+    assert.equal(record.createdAt, !field || field.stringValue === 'invalid' ? Date.parse(original.createTime) : 1609459200000);
+    assert.deepEqual(doc,before);
+    const actor = principal({uid:'legacy-teacher',email:teacherEmail,emailVerified:true},record);
+    assert.ok(Number.isFinite(actor.membershipVersion));
+  }
+  const noTime = structuredClone(original); delete noTime.createTime;
+  const record = await portalReader('demo-test',async()=>Response.json(noTime)).user(teacherEmail,'test-token');
+  assert.equal(record.createdAt,undefined,'absence of any trustworthy timestamp must not invent a membership version');
+  const recreated = structuredClone(original); recreated.createTime='2026-12-31T00:00:00Z';
+  assert.notEqual((await portalReader('demo-test',async()=>Response.json(recreated)).user(teacherEmail,'test-token')).createdAt, Date.parse(original.createTime));
+});

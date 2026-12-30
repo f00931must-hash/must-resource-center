@@ -6,6 +6,19 @@ function value(field) {
   if ('timestampValue' in field) return Date.parse(field.timestampValue);
   return undefined;
 }
+function createdAt(document) {
+  const field = document.fields.createdAt;
+  let result = value(field);
+  if (field && 'integerValue' in field) result = Number(field.integerValue);
+  if (field && 'doubleValue' in field) result = field.doubleValue;
+  if (typeof result === 'string') result = Date.parse(result);
+  if (Number.isFinite(result) && result >= 0 && result <= 8640000000000000) return result;
+  // Legacy portal accounts may predate the application-level createdAt field.
+  // Firestore's server-owned document creation time is stable across edits and
+  // changes on delete/recreate. Never invent a current time or bypass the check.
+  const fallback = typeof document.createTime === 'string' ? Date.parse(document.createTime) : NaN;
+  return Number.isFinite(fallback) ? fallback : undefined;
+}
 function profile(document, expectedEmail) {
   if (!document?.fields || typeof document.name !== 'string' ||
       decodeURIComponent(document.name.split('/').pop()) !== expectedEmail) fail(503, 'invalid_portal_record');
@@ -13,7 +26,7 @@ function profile(document, expectedEmail) {
   // Only a fixed, minimal set of portal fields reaches the storage service.
   return { email: value(fields.email), role: value(fields.role), enabled: value(fields.enabled),
     revision: typeof document.updateTime === 'string' ? document.updateTime : null,
-    ownerEmail: value(fields.ownerEmail), createdAt: value(fields.createdAt), displayName: value(fields.displayName) || '' };
+    ownerEmail: value(fields.ownerEmail), createdAt: createdAt(document), displayName: value(fields.displayName) || '' };
 }
 export function portalReader(projectId, transport = fetch) {
   const root = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents`;

@@ -47,6 +47,10 @@ NAS 憑證仍保存在 `/config/.nas-catalog/config.json`，目錄 0700、檔案
 
 先用測試父資料夾建立「入口分享測試」，確認 File Station 出現；在 NAS 放入既有合成測試檔，再授權一位已屬於自己的小家長。用該小家長 Google 登入，確認只看到指定資料夾並能下載；取消授權後重新整理、再次下載應被拒絕。另用其他老師帳號實測一次網頁首次綁定。不拿真實學生個資做初次測試。
 
-本輪自動驗證：44 項 Node/workerd 測試、25 項 Python fake SMB 測試，含真正 workerd/SQLite/WS 協定 1/2/3、建立重試、併發分享版本、撤權期間回覆阻擋、帳號變更失效、跨帳號／跨範圍拒絕、加密封裝互通、挑戰到期／重放／竄改，以及只在成功 SMB 驗證後保存。
+本輪自動驗證：45 項 Node/workerd 測試、25 項 Python fake SMB 測試，含真正 workerd/SQLite/WS 協定 1/2/3、建立重試、併發分享版本、撤權期間回覆阻擋、帳號變更失效、跨帳號／跨範圍拒絕、加密封裝互通、挑戰到期／重放／竄改，以及只在成功 SMB 驗證後保存。
 
 回退基準：`backup/nas-before-portal-controls-20261230` 指向前一版已實測瀏覽／下載的 commit。僅操作測試分支，正式入口 main 不變。回退時保留 /config、具名儲存空間、Cloudflare Secret 與所有真實檔案；不要以刪除設定回退，較舊 reader 的設定大小上限為 64 KiB，若已新增大量映射需先評估相容性。不要恢復出廠或重新建立容器。
+
+## 舊入口帳號相容性修正
+
+新建立功能原本要求 portalUsers 自訂 createdAt 必須存在，會誤擋早期未記錄此欄位的老師。現在將 timestamp、毫秒 integer/double 與 ISO 字串正規化；缺少或無效時讀取 Firestore 伺服器的 document.createTime。這個時間跨編輯保持不變、刪除重建會改變；不補寫入口資料、不使用目前時間、不略過擁有者／隸屬檢查。仍無可信時間時拒絕。這輪只更新 Worker，不需更新 NAS 程式或帳密。
