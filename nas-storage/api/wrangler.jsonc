@@ -11,6 +11,12 @@
     "FIREBASE_PROJECT_ID": "must-resource-center-portal",
     "ALLOWED_ORIGIN": "https://f00931must-hash.github.io"
   },
-  "durable_objects": { "bindings": [{ "name": "WORKSPACES", "class_name": "NasWorkspace" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["NasWorkspace"] }]
+  "durable_objects": { "bindings": [
+    { "name": "WORKSPACES", "class_name": "NasWorkspace" },
+    { "name": "CATALOG", "class_name": "NasCatalogBridge" }
+  ] },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["NasWorkspace"] },
+    { "tag": "v2", "new_sqlite_classes": ["NasCatalogBridge"] }
+  ]
 }

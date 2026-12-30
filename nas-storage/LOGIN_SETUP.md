@@ -97,3 +97,12 @@ wrangler.jsonc 已設定獨立 WORKSPACES SQLite Durable Object、portal project
 新增真實 workerd 憑證請求路徑的回歸驗證：修正前 outbound 呼叫次數為 0，測試失敗；修正後請求到達 mock transport，錯誤簽章仍回 401、服務重新導向回 503 且不接觸目標網址。27 項測試全部通過（含 Worker dry-run）。公開憑證 fixture 僅含 Google 公開 X.509 資料，沒有任何使用者 ID token 或私鑰；測試沒有向 Google 或正式 Firebase 傳送測試 token。
 
 官方依據：https://developers.cloudflare.com/workers/runtime-apis/fetch/ （redirect: error 預設啟用日期 2026-12-22）。真人重新整理後的成功登入仍待確認。
+
+
+## 2026-12-30 NAS 原有資料夾清單
+
+使用者已確認 Google 登入，並提供 F00931 的 QNAP 權限畫面。舊的資料夾索引是操作測試，無法代表 NAS 原有資料夾。新版新增獨立原有清單區，連線未完成會顯示明確狀態；舊操作測試收進摺疊區，不冒充實體 NAS。
+
+API 新增唯讀 /v1/nas-folders 與獨立 CATALOG Durable Object；新增 v2 migration，保留原 WORKSPACES。需另設 CATALOG_TOKEN，與原 PoC 金鑰分開。NAS 密碼僅由管理者在新容器的隱藏終端機輸入，保存在專用具名儲存空間，不送 Cloudflare。設定詳見 [NATIVE_CATALOG_SETUP.md](./NATIVE_CATALOG_SETUP.md)。
+
+31 項網站／API 測試及 7 項 Python 假 SMB 測試通過。尚未連上真實 NAS、未啟用檔案傳輸或對原資料夾分享。正式入口 main、既有 PoC 與 NAS ACL 未修改。備份分支 backup/nas-before-native-catalog-20261230 保留前一版。

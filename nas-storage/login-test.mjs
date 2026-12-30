@@ -16,6 +16,23 @@ function clear() {
   session = null; folders = []; selected = null;
   $('workspace').hidden = true; $('workspace').disabled = true;
   $('folders').replaceChildren(); $('members').replaceChildren(); $('details').hidden = true;
+  $('nasFolders').replaceChildren(); $('nasStatus').textContent = '尚未查詢 NAS。';
+}
+async function loadNas(signal, snapshot = epoch) {
+  $('nasFolders').replaceChildren(); $('nasStatus').textContent = '正在確認 NAS 連線與資料夾權限…';
+  try {
+    const result = await api('/v1/nas-folders', 'GET', undefined, signal);
+    if (snapshot !== epoch || signal.aborted) return;
+    $('nasStatus').textContent = result.share + (result.folders.length ? '：已依 NAS 帳號讀取清單。' : '：目前沒有可讀的子資料夾。');
+    for (const folder of result.folders) {
+      const item = document.createElement('div'); item.className = 'folder'; item.textContent = '📁 ' + folder.name;
+      const note = document.createElement('small'); note.textContent = '原有 NAS 資料夾 · 本階段僅列清單'; item.append(note); $('nasFolders').append(item);
+    }
+  } catch (error) {
+    if (snapshot !== epoch || error.name === 'AbortError') return;
+    $('nasStatus').textContent = error.message || 'NAS 清單無法讀取。';
+    if (error.status === 401 || error.code === 'portal_access_denied') { clear(); status(error.message); }
+  }
 }
 async function load(signal) { const result = await api('/v1/folders', 'GET', undefined, signal); return result.folders; }
 async function run(action) {
@@ -23,6 +40,7 @@ async function run(action) {
   const snapshot = epoch; busy = true; $('workspace').disabled = true;
   try {
     await action(cancel.signal);
+    if (epoch !== snapshot || !session) return;
     const result = await load(cancel.signal);
     if (epoch !== snapshot) return;
     folders = result; render();
@@ -93,6 +111,7 @@ $('login').onclick = () => {
     .finally(() => { $('login').disabled = false; });
 };
 $('logout').onclick = () => signOut(auth);
+$('refreshNas').onclick = () => run(signal => loadNas(signal));
 $('refresh').onclick = () => run(async signal => { const next = await api('/v1/session', 'GET', undefined, signal); if (!signal.aborted) session = next; status('已更新。'); });
 $('create').onsubmit = event => {
   event.preventDefault(); const input = event.currentTarget.elements.name, name = input.value;
@@ -109,5 +128,6 @@ onAuthStateChanged(auth, async user => {
     const next = await api('/v1/session', 'GET', undefined, cancel.signal), items = await load(cancel.signal);
     if (epoch !== snapshot) return;
     session = next; folders = items; render(); $('workspace').disabled = false; status('已確認登入與資料夾權限。');
+    await loadNas(cancel.signal, snapshot);
   } catch (error) { if (epoch === snapshot && error.name !== 'AbortError') status(error.message || '無法連線測試服務。'); }
 });

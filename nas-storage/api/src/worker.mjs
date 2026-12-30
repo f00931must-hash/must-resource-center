@@ -3,7 +3,8 @@ import { verifier, bearer } from './auth.mjs';
 import { portalReader } from './portal.mjs';
 import { command } from './workspace.mjs';
 import { fail, json, failure } from './errors.mjs';
-const allowed = new Set(['/v1/session', '/v1/folders', '/v1/shares']);
+export { NasCatalogBridge } from './catalog.mjs';
+const allowed = new Set(['/v1/session', '/v1/folders', '/v1/shares', '/v1/nas-folders']);
 async function body(request) {
   if (!(request.headers.get('content-type') || '').startsWith('application/json')) fail(415, 'json_required');
   const reader = request.body?.getReader(); if (!reader) fail(400, 'invalid_request');
@@ -16,16 +17,20 @@ async function body(request) {
     if (!data || Array.isArray(data) || typeof data !== 'object') fail(400, 'invalid_request'); return data;
   } catch { fail(400, 'invalid_request'); }
 }
-export function service({ verify, portal, workspaces }) {
+export function service({ verify, portal, workspaces, catalog = async () => fail(503, 'nas_not_configured') }) {
   return async request => {
     const url = new URL(request.url);
     if (url.search) fail(400, 'query_not_supported');
     if (!allowed.has(url.pathname)) fail(404, 'not_found');
-    const methods = url.pathname === '/v1/session' ? ['GET'] : url.pathname === '/v1/folders' ? ['GET', 'POST'] : ['PUT', 'DELETE'];
+    const methods = ['/v1/session', '/v1/nas-folders'].includes(url.pathname) ? ['GET'] : url.pathname === '/v1/folders' ? ['GET', 'POST'] : ['PUT', 'DELETE'];
     if (!methods.includes(request.method)) fail(405, 'method_not_allowed');
     const token = bearer(request), identity = await verify(token);
     const record = await portal.user(identity.email, token), actor = principal(identity, record);
     if (!actor) fail(403, 'portal_access_denied');
+    if (url.pathname === '/v1/nas-folders') {
+      if (actor.role === 'assistant') fail(403, 'nas_assistant_not_enabled');
+      return json(await catalog(actor));
+    }
     if (url.pathname === '/v1/session') {
       const assistants = actor.role === 'assistant' ? [] : await portal.assistants(actor.email, token);
       return json({ email: actor.email, displayName: record.displayName || actor.email, role: actor.role,
@@ -54,6 +59,12 @@ export function service({ verify, portal, workspaces }) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (url.pathname === '/bridge/catalog') {
+      if (url.search || request.headers.get('upgrade')?.toLowerCase() !== 'websocket') return json({ error: 'not_found' }, 404);
+      if (!/^[a-f0-9]{64}$/.test(env.CATALOG_TOKEN || '') || request.headers.get('authorization') !== `Bearer ${env.CATALOG_TOKEN}`)
+        return json({ error: 'access_denied' }, 403);
+      return env.CATALOG.get(env.CATALOG.idFromName('reader')).fetch(request);
+    }
     if (!url.pathname.startsWith('/v1/')) {
       if (request.method !== 'GET' && request.method !== 'HEAD') return json({ error: 'method_not_allowed' }, 405);
       if (url.pathname === '/') return Response.redirect(url.origin + '/nas-storage/login-test.html', 302);
@@ -69,6 +80,12 @@ export default {
           'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
           'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Max-Age': '600' } });
       } else response = await service({ verify: verifier(env.FIREBASE_PROJECT_ID), portal: portalReader(env.FIREBASE_PROJECT_ID),
+        catalog: async actor => {
+          if (!/^[a-f0-9]{64}$/.test(env.CATALOG_TOKEN || '')) fail(503, 'nas_not_configured');
+          const result = await env.CATALOG.get(env.CATALOG.idFromName('reader')).fetch('https://catalog.internal/list', {
+            method: 'POST', body: JSON.stringify({ email: actor.email }) });
+          const data = await result.json(); if (!result.ok) fail(result.status, data.error); return data;
+        },
         workspaces: async (ownerEmail, actor, input, target) => {
           const stub = env.WORKSPACES.get(env.WORKSPACES.idFromName(ownerEmail));
           const result = await stub.fetch('https://workspace.internal/command', { method: 'POST',

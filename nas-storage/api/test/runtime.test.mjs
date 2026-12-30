@@ -12,7 +12,7 @@ test('bundled Worker runtime persists folder grants and serializes concurrent up
   const certificate = JSON.parse(readFileSync(new URL('./fixtures/google-public-certificate.json', import.meta.url), 'utf8'));
   const outbound = [];
   const mf = new Miniflare({ modules: true, scriptPath: '.wrangler/test-bundle/worker.js', compatibilityDate: '2026-12-01',
-    durableObjects: { WORKSPACES: { className: 'NasWorkspace', useSQLite: true } },
+    durableObjects: { WORKSPACES: { className: 'NasWorkspace', useSQLite: true }, CATALOG: { className: 'NasCatalogBridge', useSQLite: true } },
     bindings: { FIREBASE_PROJECT_ID: 'demo-test-portal', ALLOWED_ORIGIN: 'https://portal.example.invalid' },
     outboundService: async request => {
       outbound.push({ url: request.url, authorization: request.headers.get('authorization') });
@@ -30,6 +30,18 @@ test('bundled Worker runtime persists folder grants and serializes concurrent up
     const stored = (await call({ op: 'list' })).data.folders;
     assert.equal(stored.length, 1); assert.equal(stored[0].version, 2);
     const unauthenticated = await mf.dispatchFetch('https://test.invalid/v1/session'); assert.equal(unauthenticated.status, 401);
+    const catalogue = await mf.getDurableObjectNamespace('CATALOG'), reader = catalogue.get(catalogue.idFromName('reader'));
+    const nativeRequest = () => reader.fetch('https://internal/list', { method: 'POST', body: JSON.stringify({ email: actor.email }) });
+    assert.equal((await nativeRequest()).status, 503, 'offline reader must not appear as an empty folder list');
+    const connection = await reader.fetch('https://internal/socket', { headers: { Upgrade: 'websocket' } });
+    assert.equal(connection.status, 101); const socket = connection.webSocket; socket.accept();
+    socket.addEventListener('message', event => {
+      const request = JSON.parse(event.data); assert.equal(request.op, 'list_roots'); assert.equal(request.subject, actor.email);
+      assert.equal('token' in request, false);
+      socket.send(JSON.stringify({ id: request.id, share: 'Test share', folders: [{ id: 'a'.repeat(64), name: 'Photos' }] }));
+    });
+    const native = await nativeRequest(); assert.equal(native.status, 200);
+    assert.equal((await native.json()).folders[0].permissions.upload, false); socket.close();
     // Exercise the real production certificate-fetch path on the pinned runtime.
     // This locally signed fixture intentionally has no valid Google signature.
     const { privateKey } = await generateKeyPair('RS256'), now = Math.floor(Date.now() / 1000);
