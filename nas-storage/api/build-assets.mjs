@@ -3,7 +3,7 @@ const root = new URL('./.wrangler/public/', import.meta.url);
 await rm(root, { recursive: true, force: true });
 await mkdir(new URL('nas-storage/', root), { recursive: true });
 await mkdir(new URL('nas-setup/', root), { recursive: true });
-for (const name of ['login-test.html', 'login-test.mjs', 'api-client.mjs', 'native-download.mjs', 'portal-controls.mjs', 'native-upload.mjs', 'storage.css', 'location.mjs', 'index.html', 'interface-preview.html', 'interface-preview.mjs']) {
+for (const name of ['login-test.html', 'login-test.mjs', 'api-client.mjs', 'native-download.mjs', 'portal-controls.mjs', 'native-upload.mjs', 'storage.css', 'location.mjs', 'sharing-sync.mjs', 'index.html', 'interface-preview.html', 'interface-preview.mjs']) {
   await copyFile(new URL('../' + name, import.meta.url), new URL('nas-storage/' + name, root));
 }
 for (const name of ['nas_catalog_reader.py', 'nas_catalog_start.py', 'requirements-catalog.txt']) {
