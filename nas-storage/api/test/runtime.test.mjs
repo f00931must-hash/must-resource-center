@@ -84,7 +84,25 @@ test('bundled Worker runtime persists folder grants and serializes concurrent up
     const nativeFolder = await managedCall({ op:'managed_finish', folderId:prepared.data.folder.id, nativeId:prepared.data.nativeId, name:'Native' });
     assert.equal(nativeFolder.data.folder.source,'nas');
     assert.equal((await managedCall({ op:'managed_list' })).data.folders.length,1);
-    controlsSocket.close();
+    const oldUpload = await controlCall({ op:'upload_start',folderId:'a'.repeat(64),name:'new.bin',size:3,sha256:'c'.repeat(64),requestId:crypto.randomUUID(),uploader:actor.email,permissionVersion:0 });
+    assert.equal(oldUpload.data.error,'nas_reader_update_required');
+    const controlsClosed = new Promise(resolve=>controlsSocket.addEventListener('close',resolve)); controlsSocket.close(); await controlsClosed;
+    const v4 = await reader.fetch('https://internal/socket',{headers:{Upgrade:'websocket','X-Nas-Catalog-Protocol':'4'}});
+    assert.equal(v4.status,101);const uploadSocket=v4.webSocket;uploadSocket.accept();
+    uploadSocket.addEventListener('message',event=>{
+      const request=JSON.parse(event.data);assert.equal(request.uploader,actor.email);assert.equal(request.permissionVersion,0);
+      const result=request.op==='upload_start'?{uploadId:'f'.repeat(64),received:0,chunkSize:128*1024,completed:false}:
+        request.op==='upload_chunk'?{uploadId:request.uploadId,received:request.offset+atob(request.data).length}:
+        request.op==='upload_finish'?{uploadId:request.uploadId,completed:true,name:'new.bin',size:3,sha256:'c'.repeat(64)}:
+        {uploadId:request.uploadId,aborted:true,completed:false};
+      uploadSocket.send(JSON.stringify({id:request.id,...result,privatePath:'never-forward'}));
+    });
+    const uploadCall=input=>controlCall({...input,uploader:actor.email,permissionVersion:0});
+    assert.equal((await uploadCall({op:'upload_start',folderId:'a'.repeat(64),name:'new.bin',size:3,sha256:'c'.repeat(64),requestId:crypto.randomUUID()})).status,200);
+    assert.equal((await uploadCall({op:'upload_chunk',uploadId:'f'.repeat(64),offset:0,data:btoa('x'.repeat(128*1024))})).data.received,128*1024);
+    const completed=await uploadCall({op:'upload_finish',uploadId:'f'.repeat(64)});assert.equal(completed.status,200);assert.equal(completed.data.completed,true);assert.equal('privatePath' in completed.data,false);
+    assert.equal((await uploadCall({op:'upload_abort',uploadId:'f'.repeat(64)})).data.aborted,true);
+    uploadSocket.close();
     // Exercise the real production certificate-fetch path on the pinned runtime.
     // This locally signed fixture intentionally has no valid Google signature.
     const { privateKey } = await generateKeyPair('RS256'), now = Math.floor(Date.now() / 1000);

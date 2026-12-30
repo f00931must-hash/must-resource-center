@@ -52,13 +52,16 @@ export function portalControls({ api, run, context, open, refreshNas, currentFol
       const row = document.createElement('div'); row.className = 'row';
       const title = document.createElement('strong'); title.textContent = member.displayName + (member.removed ? '（已停用或不再隸屬）' : '');
       const granted = folder.grants[member.email]?.read === true;
-      const save = document.createElement('button'); save.textContent = granted ? '已授權查看／下載' : '授權查看／下載'; save.disabled = !!member.removed || granted;
+      const uploadLabel = document.createElement('label'), upload = document.createElement('input');
+      upload.type = 'checkbox'; upload.checked = folder.grants[member.email]?.upload === true;
+      upload.disabled = !!member.removed; upload.setAttribute('aria-label',member.displayName+' 允許上傳'); uploadLabel.append(upload,'允許上傳');
+      const save = document.createElement('button'); save.textContent = granted ? '儲存權限' : '授權查看／下載'; save.disabled = !!member.removed;
       const payload = { folderId: folder.id, version: folder.version, email: member.email };
-      save.onclick = () => run(async signal => { await api('/v1/managed-shares', 'PUT', { ...payload, rights: { read: true, upload: false, delete: false } }, signal);
-        message('已授權「' + member.displayName + '」查看與下載。'); await load(signal); });
+      save.onclick = () => run(async signal => { await api('/v1/managed-shares', 'PUT', { ...payload, rights: { read: true, upload: upload.checked, delete: false } }, signal);
+        message('已授權「' + member.displayName + '」查看／下載' + (upload.checked ? '及上傳。' : '。')); await load(signal); });
       const revoke = document.createElement('button'); revoke.textContent = '取消授權'; revoke.disabled = !granted;
       revoke.onclick = () => run(async signal => { await api('/v1/managed-shares', 'DELETE', payload, signal); message('已取消授權。'); await load(signal); });
-      row.append(title, save, revoke); $('managedMembers').append(row);
+      row.append(title, uploadLabel, save, revoke); $('managedMembers').append(row);
     }
   }
   function navigation() {

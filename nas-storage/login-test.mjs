@@ -1,3 +1,4 @@
+import { sendUpload } from './native-upload.mjs';
 import { portalControls } from './portal-controls.mjs';
 import { getApps, initializeApp } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js';
 import { getAuth, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signOut } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js';
@@ -7,7 +8,7 @@ import { collectDownload } from './native-download.mjs';
 const app = getApps().find(app => app.options.projectId === firebaseConfig.projectId) || initializeApp(firebaseConfig);
 const auth = getAuth(app), $ = id => document.getElementById(id);
 let session = null, folders = [], selected = null, epoch = 0, busy = false, cancel;
-let nasTrail = [], transfer;
+let nasTrail = [], transfer, uploadTransfer;
 const status = message => { $('status').textContent = message; };
 const api = apiClient(async () => {
   const user = auth.currentUser; if (!user) throw new Error('請先登入。');
@@ -22,7 +23,7 @@ const managed = portalControls({ api, run: action => nativeRun(action), context:
     const result = await api('/v1/managed-open', 'POST', { workspaceId: folder.id }, signal);
     if (signal.aborted) return;
     $('nativeSection').hidden = false;
-    nasTrail = [{ id: result.folderId, name: result.name, workspaceId: folder.id }]; await loadEntries(signal);
+    nasTrail = [{ id: result.folderId, name: result.name, workspaceId: folder.id, canUpload: folder.permissions.upload }]; await loadEntries(signal);
   }
 });
 function clear() {
@@ -30,11 +31,12 @@ function clear() {
   $('workspace').hidden = true; $('workspace').disabled = true;
   $('folders').replaceChildren(); $('members').replaceChildren(); $('details').hidden = true;
   $('nasFolders').replaceChildren(); $('nasStatus').textContent = '尚未查詢 NAS。';
-  nasTrail = []; transfer?.abort(); $('cancelDownload').hidden = true;
+  nasTrail = []; transfer?.abort(); uploadTransfer?.abort(); $('cancelDownload').hidden = true; $('cancelUpload').hidden = true; $('uploadPanel').hidden = true; $('uploadForm').reset(); $('uploadStatus').textContent = '';
   $('nasCrumbs').replaceChildren(); $('nasPages').replaceChildren();
 }
 function nativeNavigation() {
   managed.navigation();
+  const current = nasTrail.at(-1); $('uploadPanel').hidden = !current || (current.workspaceId ? current.canUpload !== true : session?.role === 'assistant');
   $('nasCrumbs').replaceChildren();
   const home = document.createElement('button'); home.textContent = 'NAS 首頁';
   home.onclick = () => nativeRun(signal => loadNas(signal)); $('nasCrumbs').append(home);
@@ -50,7 +52,7 @@ async function nativeRun(action) {
   try { await action(cancel.signal, snapshot); }
   catch (error) {
     if (snapshot !== epoch) return;
-    $('nasStatus').textContent = error.name === 'AbortError' ? '下載已取消，未產生下載檔案。' : error.message || 'NAS 操作失敗。';
+    $('nasStatus').textContent = error.name === 'AbortError' ? '操作已取消。' : error.message || 'NAS 操作失敗。';
     status($('nasStatus').textContent);
     if (error.status === 401 || error.code === 'portal_access_denied') { clear(); status(error.message); }
   } finally { if (snapshot === epoch) { busy = false; $('workspace').disabled = !session; } }
@@ -85,7 +87,7 @@ async function loadEntries(signal, offset = 0, version = null, snapshot = epoch)
   for (const entry of result.entries) {
     const item = document.createElement('div'); item.className = 'folder';
     const button = document.createElement('button'); button.textContent = (entry.kind === 'folder' ? '📁 ' : '下載：') + entry.name;
-    if (entry.kind === 'folder') button.onclick = () => nativeRun(signal => { nasTrail.push({ id: entry.id, name: entry.name, ...(folder.workspaceId ? { workspaceId: folder.workspaceId } : {}) }); return loadEntries(signal); });
+    if (entry.kind === 'folder') button.onclick = () => nativeRun(signal => { nasTrail.push({ id: entry.id, name: entry.name, ...(folder.workspaceId ? { workspaceId: folder.workspaceId, canUpload: folder.canUpload } : {}) }); return loadEntries(signal); });
     else {
       button.disabled = !entry.downloadable;
       button.onclick = () => nativeRun((signal, snapshot) => downloadNative(entry, signal, snapshot));
@@ -181,6 +183,33 @@ function render() {
     row.append(save, revoke); $('members').append(row);
   }
 }
+async function uploadNative(signal, snapshot) {
+  const file = $('uploadFile').files[0], name = $('uploadName').value.trim().normalize('NFC'), folder = nasTrail.at(-1);
+  if (!file || !folder) return;
+  uploadTransfer = new AbortController(); const current = uploadTransfer;
+  const abort = () => current.abort(); signal.addEventListener('abort',abort,{once:true});
+  $('cancelUpload').hidden = false; $('cancelUpload').disabled = false;
+  const scopedApi = (path,method,payload,abortSignal) => api(path,method,{ ...payload, ...(folder.workspaceId ? {workspaceId:folder.workspaceId} : {}) },abortSignal);
+  try {
+    const source = { size:file.size, folderId:folder.id, arrayBuffer:()=>file.arrayBuffer(), slice:(a,b)=>file.slice(a,b) };
+    await sendUpload(scopedApi,source,name,current.signal,step=>{
+      if (epoch !== snapshot) return;
+      const message = step.phase === 'hash' ? '正在準備檔案…' : step.phase === 'commit' ? '正在存入 NAS 並讀回比對，請稍候…' : step.phase === 'complete' ? '上傳完成。' : '上傳中：'+step.percent+'%';
+      $('uploadStatus').textContent = message; $('cancelUpload').disabled = step.phase === 'commit' || step.phase === 'complete';
+    });
+    if (epoch !== snapshot || signal.aborted) return;
+    $('uploadForm').reset(); $('uploadStatus').textContent = '「'+name+'」已完成上傳及讀回比對。';
+    await loadEntries(signal);
+  } catch(error) {
+    if (epoch === snapshot) $('uploadStatus').textContent = error.name === 'AbortError' ? '上傳已取消，暫存資料將釋放。' : error.message;
+    throw error;
+  } finally {
+    signal.removeEventListener('abort',abort); if(uploadTransfer === current) { uploadTransfer = null; $('cancelUpload').hidden = true; }
+  }
+}
+$('uploadFile').onchange = () => { $('uploadName').value = $('uploadFile').files[0]?.name || ''; };
+$('uploadForm').onsubmit = event => { event.preventDefault(); nativeRun(uploadNative); };
+$('cancelUpload').onclick = () => uploadTransfer?.abort();
 const loginMessages = {
   'auth/unauthorized-domain': '此測試網址尚未加入 Firebase 授權網域。請由管理者在入口專案的 Authentication → Settings → Authorized domains 加入 must-nas-storage-access-test.f00931-must.workers.dev。',
   'auth/popup-blocked': '瀏覽器擋住 Google 登入視窗，請允許本站的彈出式視窗後再點登入。',

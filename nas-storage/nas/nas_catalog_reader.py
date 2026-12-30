@@ -25,6 +25,8 @@ from cryptography.hazmat.primitives.asymmetric import rsa, padding
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 import smbclient
+from smbclient._io import SMBFileTransaction, set_info
+from smbprotocol.file_info import FileRenameInformation, FileDispositionInformation
 from smbprotocol.open import CreateOptions, DirectoryAccessMask, FilePipePrinterAccessMask
 from websockets.asyncio.client import connect
 
@@ -237,7 +239,7 @@ class CatalogReader:
                 for examined, entry in enumerate(entries, 1):
                     if examined > MAX_ENTRIES:
                         raise CatalogError("nas_entry_limit")
-                    if not component(entry.name):
+                    if not component(entry.name) or re.fullmatch(r"\.nas-upload-[a-f0-9]{64}\.part", entry.name):
                         continue
                     try:
                         info = entry.stat(follow_symlinks=False)
@@ -373,6 +375,7 @@ class PortalReader(CatalogReader):
         self.config_path = config_path
         self.challenges = {}
         self.private_key = None
+        self.uploads = OrderedDict()
 
     def enrollment_key(self, email):
         if not email_address(email):
@@ -499,8 +502,201 @@ class PortalReader(CatalogReader):
             self.config = updated
         return {"nativeId": native_id, "name": parts[-1]}
 
+
+    def close_uploads(self):
+        for item in self.uploads.values():
+            if item.get("stream") is not None:
+                item["stream"].close()
+        self.uploads.clear()
+
+    def prune_uploads(self):
+        for key, item in list(self.uploads.items()):
+            if item["expires"] <= self.clock() or item["started"] + 3600 <= self.clock():
+                if item.get("stream") is not None:
+                    item["stream"].close()
+                del self.uploads[key]
+        # Completed sessions contain metadata only, never a second content copy.
+        while len(self.uploads) > 128:
+            key = next((key for key, item in self.uploads.items() if item.get("result")), None)
+            if key is None:
+                break
+            del self.uploads[key]
+
+    @staticmethod
+    def upload_identity(info):
+        return info.st_ino, info.st_ctime_ns, info.st_dev
+
+    def upload_access(self, item, email, request):
+        account = self.config["accounts"].get(email)
+        if (not account or item["email"] != email or item["binding"] != account["binding_id"]
+                or item["uploader"] != request["uploader"] or item["scope"] != request.get("scope")
+                or item["permissionVersion"] != request["permissionVersion"]):
+            raise CatalogError("nas_access_denied")
+
+    def upload_start(self, email, request):
+        name, size, digest = request["name"], request["size"], request["sha256"]
+        if (not component(name) or re.fullmatch(r"\.nas-upload-[a-f0-9]{64}\.part", name)
+                or type(size) is not int or not 0 <= size <= MAX_DOWNLOAD
+                or not re.fullmatch(r"[a-f0-9]{64}", digest or "")
+                or not re.fullmatch(r"[a-f0-9-]{36}", request["requestId"] or "")):
+            raise CatalogError("nas_invalid_request")
+        for upload_id, item in self.uploads.items():
+            if item["requestId"] == request["requestId"] and item["uploader"] == request["uploader"]:
+                self.upload_access(item, email, request)
+                if (item["name"], item["size"], item["sha256"], item["folderId"]) != (name, size, digest, request["folderId"]):
+                    raise CatalogError("nas_invalid_request")
+                return {"uploadId": upload_id, "received": item["received"], "chunkSize": CHUNK_SIZE, "completed": bool(item.get("result"))}
+        active = [item for item in self.uploads.values() if item.get("stream") is not None]
+        if len(active) >= 4 or sum(item["uploader"] == request["uploader"] for item in active) >= 2:
+            raise CatalogError("nas_upload_busy")
+        parent = self.resolve(email, request["folderId"], "folder")
+        if len(parent["parts"]) >= 16:
+            raise CatalogError("nas_invalid_request")
+        with self.native(email) as (root, options), ExitStack() as locks:
+            path = self.guarded_directories(locks, root, parent["parts"], options)
+            identity = self.upload_identity(self.smb.stat(path, follow_symlinks=False, **options))
+            if type(identity[0]) is not int or identity[0] <= 0:
+                raise CatalogError("nas_shared_folder_unavailable")
+        directory = Path(self.config_path).parent / 'uploads'
+        directory.mkdir(mode=0o700, exist_ok=True)
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise CatalogError("nas_upload_storage")
+        upload_id = uuid.uuid4().hex + uuid.uuid4().hex
+        stream = tempfile.TemporaryFile(mode='w+b', dir=directory)
+        self.uploads[upload_id] = {"email": email, "binding": self.config["accounts"][email]["binding_id"],
+            "uploader": request["uploader"], "scope": self.scope, "permissionVersion": request["permissionVersion"],
+            "folderId": request["folderId"], "parts": parent["parts"], "identity": identity,
+            "name": name, "size": size, "sha256": digest, "stream": stream, "received": 0,
+            "hasher": hashlib.sha256(), "requestId": request["requestId"], "started": self.clock(), "expires": self.clock() + 300}
+        return {"uploadId": upload_id, "received": 0, "chunkSize": CHUNK_SIZE, "completed": False}
+
+    def upload_request(self, email, op, request):
+        self.prune_uploads()
+        if (not email_address(request.get("uploader")) or type(request.get("permissionVersion")) is not int
+                or not 0 <= request["permissionVersion"] <= 2147483647):
+            raise CatalogError("nas_invalid_request")
+        self.scope = request.get("scope")
+        try:
+            if op == "upload_start":
+                return self.upload_start(email, request)
+            upload_id = request.get("uploadId")
+            if not isinstance(upload_id, str) or not re.fullmatch(r"[a-f0-9]{64}", upload_id):
+                raise CatalogError("nas_invalid_request")
+            item = self.uploads.get(upload_id)
+            if item is None:
+                raise CatalogError("nas_upload_expired")
+            self.upload_access(item, email, request)
+            if op == "upload_abort":
+                if item.get("result"):
+                    return {"uploadId": upload_id, "aborted": False, "completed": True}
+                item["stream"].close()
+                del self.uploads[upload_id]
+                return {"uploadId": upload_id, "aborted": True, "completed": False}
+            if op == "upload_finish" and item.get("result"):
+                return item["result"]
+            if item.get("result"):
+                raise CatalogError("nas_invalid_request")
+            if op == "upload_chunk":
+                offset = request["offset"]
+                try:
+                    data = base64.b64decode(request["data"], validate=True)
+                except Exception:
+                    raise CatalogError("nas_invalid_request") from None
+                if (type(offset) is not int or offset < 0 or offset % CHUNK_SIZE or offset >= item["size"]
+                        or len(data) != min(CHUNK_SIZE, item["size"] - offset) or offset > item["received"]):
+                    raise CatalogError("nas_invalid_request")
+                stream = item["stream"]
+                if offset < item["received"]:
+                    stream.seek(offset)
+                    if offset + len(data) > item["received"] or stream.read(len(data)) != data:
+                        raise CatalogError("nas_upload_integrity")
+                else:
+                    stream.seek(offset)
+                    if stream.write(data) != len(data):
+                        raise CatalogError("nas_upload_storage")
+                    item["hasher"].update(data)
+                    item["received"] += len(data)
+                item["expires"] = self.clock() + 300
+                return {"uploadId": upload_id, "received": offset + len(data)}
+            if op != "upload_finish" or item["received"] != item["size"]:
+                raise CatalogError("nas_upload_incomplete")
+            if item["hasher"].hexdigest() != item["sha256"]:
+                item["stream"].close()
+                del self.uploads[upload_id]
+                raise CatalogError("nas_upload_integrity")
+            result = self.commit_upload(email, upload_id, item)
+            return result
+        finally:
+            self.scope = None
+
+    def rename_uploaded(self, handle, parts):
+        # Rename the exact still-open FILE_CREATE handle, with replacement off.
+        # Never re-open a temporary path that could have been swapped.
+        info = FileRenameInformation()
+        info['replace_if_exists'] = False
+        info['file_name'] = '\\'.join(parts)
+        with SMBFileTransaction(handle) as transaction:
+            set_info(transaction, info)
+
+    def discard_uploaded(self, handle):
+        # Delete only the exact temporary file this operation exclusively created.
+        info = FileDispositionInformation()
+        info['delete_pending'] = True
+        with SMBFileTransaction(handle) as transaction:
+            set_info(transaction, info)
+
+    def commit_upload(self, email, upload_id, item):
+        with self.native(email) as (root, options), ExitStack() as locks:
+            path = self.guarded_directories(locks, root, item["parts"], options)
+            if self.upload_identity(self.smb.stat(path, follow_symlinks=False, **options)) != item["identity"]:
+                raise CatalogError("nas_shared_folder_unavailable")
+            temporary = path + '\\' + '.nas-upload-' + upload_id + '.part'
+            with self.smb.open_file(temporary, mode='x+b', buffering=0, file_type='file', share_access='',
+                desired_access=FilePipePrinterAccessMask.FILE_WRITE_DATA | FilePipePrinterAccessMask.FILE_READ_DATA |
+                    FilePipePrinterAccessMask.FILE_READ_ATTRIBUTES | FilePipePrinterAccessMask.DELETE,
+                create_options=CreateOptions.FILE_OPEN_REPARSE_POINT, **options) as handle:
+                published = False
+                try:
+                    if handle.fd.file_attributes & REPARSE_POINT:
+                        raise CatalogError("nas_access_denied")
+                    source = item["stream"]; source.seek(0)
+                    while True:
+                        data = source.read(CHUNK_SIZE)
+                        if not data: break
+                        view = memoryview(data)
+                        while view:
+                            written = handle.write(view)
+                            if not written: raise CatalogError("nas_upload_storage")
+                            view = view[written:]
+                    handle.flush(); handle.seek(0)
+                    check = hashlib.sha256(); count = 0
+                    while True:
+                        block = handle.read(CHUNK_SIZE)
+                        if not block: break
+                        check.update(block); count += len(block)
+                    if count != item["size"] or check.hexdigest() != item["sha256"]:
+                        raise CatalogError("nas_upload_integrity")
+                    try:
+                        self.rename_uploaded(handle, (*item["parts"], item["name"]))
+                    except OSError as error:
+                        if getattr(error, "errno", None) == errno.EEXIST or getattr(error, "ntstatus", None) == 0xC0000035:
+                            raise CatalogError("nas_name_exists") from None
+                        raise
+                    published = True
+                    item["result"] = {"uploadId": upload_id, "completed": True, "name": item["name"], "size": item["size"], "sha256": item["sha256"]}
+                    item["expires"] = self.clock() + 900
+                    source.close(); item["stream"] = None
+                finally:
+                    if not published:
+                        try: self.discard_uploaded(handle)
+                        except Exception: pass  # Leftover .part is hidden, never offered as a completed file.
+            return item["result"]
+
     def execute(self, request):
         email, op = request["subject"], request["op"]
+        self.prune_uploads()
+        if op.startswith("upload_"): return self.upload_request(email, op, request)
         if op == "enrollment_key": return self.enrollment_key(email)
         if op == "enroll_web":
             return self.enroll_web(email, request["challenge"], request["wrappedKey"], request["iv"], request["ciphertext"], request["replace"])
@@ -509,7 +705,7 @@ class PortalReader(CatalogReader):
         if op == "open_shared": return self.open_shared(email, request["nativeId"])
         self.scope = request.get("scope")
         try:
-            if op == "list_roots": return {**self.list_roots(email), "protocol": 3}
+            if op == "list_roots": return {**self.list_roots(email), "protocol": 4}
             if op == "list_entries": return self.list_entries(email, request["folderId"], request["offset"], request["version"])
             if op == "read_chunk": return self.read_chunk(email, request["fileId"], request["offset"], request["revision"])
             raise CatalogError("nas_invalid_request")
@@ -523,9 +719,9 @@ async def serve(config_path):
         try:
             config = load_config(config_path)
             reader = PortalReader(config, config_path)
-            async with connect(BRIDGE, additional_headers={"Authorization": "Bearer " + config["token"], "X-Nas-Catalog-Protocol": "3"},
-                               max_size=16384, ping_interval=20, ping_timeout=20, open_timeout=10) as socket:
-                print("NAS portal controls connected (protocol 3).", flush=True)
+            async with connect(BRIDGE, additional_headers={"Authorization": "Bearer " + config["token"], "X-Nas-Catalog-Protocol": "4"},
+                               max_size=196608, ping_interval=20, ping_timeout=20, open_timeout=10) as socket:
+                print("NAS portal controls connected (protocol 4).", flush=True)
                 delay = 2
                 async for raw in socket:
                     try:
@@ -534,10 +730,14 @@ async def serve(config_path):
                                    "read_chunk": {"fileId", "offset", "revision"}, "enrollment_key": set(),
                                    "enroll_web": {"challenge", "wrappedKey", "iv", "ciphertext", "replace"},
                                    "create_folder": {"folderId", "name", "nativeId"}, "bind_folder": {"folderId", "name", "nativeId"},
-                                   "open_shared": {"nativeId"}}
+                                   "open_shared": {"nativeId"},
+                                   "upload_start": {"folderId", "name", "size", "sha256", "requestId", "uploader", "permissionVersion"},
+                                   "upload_chunk": {"uploadId", "offset", "data", "uploader", "permissionVersion"},
+                                   "upload_finish": {"uploadId", "uploader", "permissionVersion"},
+                                   "upload_abort": {"uploadId", "uploader", "permissionVersion"}}
                         keys = set(request) if isinstance(request, dict) else set()
                         expected = {"op", "id", "subject"} | allowed.get(request.get("op"), set()) if isinstance(request, dict) else set()
-                        if isinstance(request, dict) and request.get("op") in ("list_entries", "read_chunk") and "scope" in keys:
+                        if isinstance(request, dict) and (request.get("op") in ("list_entries", "read_chunk") or request.get("op", "").startswith("upload_")) and "scope" in keys:
                             expected.add("scope")
                         if (not isinstance(request, dict) or request.get("op") not in allowed or keys != expected
                                 or not email_address(request["subject"])
@@ -560,6 +760,9 @@ async def serve(config_path):
             code = getattr(response, "status_code", None)
             detail = " HTTP=" + str(code) if type(code) is int else ""
             print("Catalogue connection unavailable; retrying." + detail, flush=True)
+        finally:
+            if "reader" in locals() and hasattr(reader, "close_uploads"):
+                reader.close_uploads()
         await asyncio.sleep(delay)
         delay = min(delay * 2, 32)
 

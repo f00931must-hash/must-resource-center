@@ -13,7 +13,7 @@ function accessible(actor, folder, ownerVersion) {
 }
 function view(actor, folder) {
   return { id: folder.id, name: folder.name, version: folder.version, source: 'nas', state: folder.state,
-    canShare: owned(actor, folder), permissions: { read: true, upload: false, delete: false },
+    canShare: owned(actor, folder), permissions: { read: true, upload: owned(actor, folder) || (accessible(actor, folder, folder.ownerMembershipVersion) && mayAccess(actor, folder, 'upload')), delete: false },
     ...(owned(actor, folder) ? { grants: folder.grants } : {}) };
 }
 export async function managedCommand(storage, actor, input, target) {
@@ -44,13 +44,13 @@ export async function managedCommand(storage, actor, input, target) {
       return { folder: view(actor, folder) };
     }
     if (input.op === 'managed_authorize') {
-      if (!accessible(actor, folder, input.ownerVersion)) fail(403, 'access_denied');
+      if (!accessible(actor, folder, input.ownerVersion) || (input.action === 'upload' && !owned(actor, folder) && !mayAccess(actor, folder, 'upload'))) fail(403, 'access_denied');
       return { nativeId: folder.nativeId, ownerEmail: folder.ownerEmail, version: folder.version };
     }
     if (!['managed_grant', 'managed_revoke'].includes(input.op) || !owned(actor, folder) || folder.state !== 'ready') fail(403, 'access_denied');
     if (input.version !== folder.version) fail(409, 'version_conflict');
     if (input.op === 'managed_grant') {
-      if (input.rights?.upload === true || input.rights?.delete === true) fail(400, 'uploads_not_enabled');
+      if (input.rights?.delete === true) fail(400, 'nas_delete_not_enabled');
       if (!Object.hasOwn(folder.grants, input.email) && Object.keys(folder.grants).length >= 20) fail(409, 'share_limit');
       if (typeof target?.revision !== 'string') fail(403, 'nas_membership_incomplete');
       try { folder.grants[input.email] = { ...grantFor(actor, folder, input.email, target, input.rights), membershipRevision: target.revision }; }

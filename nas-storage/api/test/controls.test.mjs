@@ -67,12 +67,12 @@ test('revocation while NAS is reading withholds the completed response', async (
   setDuring(async () => { setDuring(null); await api(teacher, '/v1/managed-shares', 'DELETE', { folderId: folder.id, version: share.data.folder.version, email: helper }); });
   assert.equal((await api(helper, '/v1/nas-file-chunk', 'POST', { workspaceId: folder.id, fileId, offset: 0, revision })).status, 403);
 });
-test('no forged scope, native ref, owner, raw path, helper creation/enrollment, cross-owner management or premature upload permission', async () => {
+test('no forged scope, native ref, owner, raw path, helper creation/enrollment, cross-owner management or unsupported delete permission', async () => {
   const { api, create, grant } = setup(), folder = await create();
   assert.equal((await api(helper, '/v1/managed-folders', 'POST', { requestId: crypto.randomUUID(), folderId: parent, name: 'x', mode: 'create_folder' })).status, 403);
   assert.equal((await api(helper, '/v1/nas-enrollment-key', 'POST', {})).status, 403);
   assert.equal((await api(other, '/v1/managed-open', 'POST', { workspaceId: folder.id })).status, 404);
-  assert.equal((await grant(folder, { read: true, upload: true })).status, 400);
+  assert.equal((await grant(folder, { read: true, delete: true })).status, 400);
   assert.equal((await api(teacher, '/v1/nas-entries', 'POST', { folderId: parent, scope: 'd'.repeat(64) })).status, 400);
   assert.equal((await api(teacher, '/v1/managed-folders', 'POST', { requestId: crypto.randomUUID(), folderId: parent, name: '../x', mode: 'create_folder' })).status, 400);
   assert.equal((await api(teacher, '/v1/nas-enroll', 'POST', { username: 'native', password: 'plaintext' })).status, 400);
@@ -94,4 +94,32 @@ test('browser sealed enrollment interoperates with standard RSA-OAEP and AES-GCM
   assert.equal(JSON.parse(new TextDecoder().decode(plain)).username, 'NativeCase');
   await assert.rejects(() => webcrypto.subtle.decrypt({ name:'AES-GCM', iv:Buffer.from(envelope.iv,'base64'), additionalData:Buffer.from(other+'\0'+info.challenge) }, aes, Buffer.from(envelope.ciphertext,'base64')));
   assert.throws(() => controlsResult({ ...info, linked: false, publicKey: 'private-invalid!' }, { op:'enrollment_key' }));
+});
+
+test('upload requires explicit helper permission and fresh scope; removing upload still leaves read access', async () => {
+  const {api,create,grant,calls}=setup(),folder=await create();
+  const first=await grant(folder);
+  const start={workspaceId:folder.id,folderId:parent,name:'sample.bin',size:3,sha256:'d'.repeat(64),requestId:crypto.randomUUID()};
+  assert.equal((await api(helper,'/v1/nas-upload-start','POST',start)).status,403);
+  const enabled=await grant(first.data.folder,{read:true,upload:true});assert.equal(enabled.status,200);
+  assert.equal((await api(helper,'/v1/managed-folders')).data.folders[0].permissions.upload,true);
+  assert.equal((await api(helper,'/v1/nas-upload-start','POST',start)).status,200);
+  const sent=calls.at(-1);assert.equal(sent.actor.email,teacher);assert.equal(sent.input.uploader,helper);
+  assert.equal(sent.input.permissionVersion,enabled.data.folder.version);assert.match(sent.input.scope,/^[a-f0-9]{64}$/);
+  const count=calls.length;
+  await grant(enabled.data.folder,{read:true,upload:false});
+  assert.equal((await api(helper,'/v1/nas-upload-chunk','POST',{workspaceId:folder.id,uploadId:'f'.repeat(64),offset:0,data:btoa('abc')})).status,403);
+  assert.equal(calls.length,count);assert.equal((await api(helper,'/v1/managed-open','POST',{workspaceId:folder.id})).status,200);
+});
+test('upload actor, permission version and native scope cannot be forged; assistants cannot upload outside a share', async () => {
+  const {api,calls}=setup();
+  const input={folderId:parent,name:'sample.bin',size:3,sha256:'d'.repeat(64),requestId:crypto.randomUUID()};
+  for(const field of [{uploader:other},{permissionVersion:99},{scope:'f'.repeat(64)},{path:'../secret'}])
+    assert.equal((await api(teacher,'/v1/nas-upload-start','POST',{...input,...field})).status,400);
+  assert.equal((await api(helper,'/v1/nas-upload-start','POST',input)).status,403);
+  assert.equal((await api(teacher,'/v1/nas-upload-start','POST',{...input,size:25*1024*1024+1})).status,400);
+  assert.equal(calls.length,0);
+  assert.equal((await api(teacher,'/v1/nas-upload-start','POST',input)).status,200);
+  assert.equal(calls.at(-1).input.uploader,teacher);assert.equal(calls.at(-1).input.permissionVersion,0);
+  assert.equal('scope' in calls.at(-1).input,false);
 });

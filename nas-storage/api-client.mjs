@@ -4,6 +4,12 @@ const messages = {
   identity_service_unavailable: '後端暫時無法驗證 Google 登入，請稍後再試；不需要更改帳號或金鑰。',
   nas_not_configured: 'NAS 原有資料夾尚未完成連線設定；下方不會用空清單代替連線狀態。',
   nas_membership_incomplete: '此小家長帳號缺少授權識別，請先由入口管理者確認帳號設定。',
+  nas_delete_not_enabled: '目前尚未開放刪除檔案權限。',
+  nas_upload_busy: '目前上傳數量已滿，請稍後重試。',
+  nas_upload_storage: 'NAS 私有暫存區無法寫入，請由管理者確認可用空間。',
+  nas_upload_expired: '上傳工作已逾時或服務已重啟，請重新選檔上傳。',
+  nas_upload_integrity: '上傳內容比對不符，未確認完成；請重新上傳。',
+  nas_upload_incomplete: '檔案尚未傳送完整，未提供下載。',
   uploads_not_enabled: '上傳功能尚未開放，目前可授權查看與下載。',
   nas_enrollment_expired: '綁定操作已逾時，請重新送出。',
   nas_enrollment_invalid: 'NAS 綁定資料無法驗證，請確認帳號與密碼後重新送出。',
@@ -19,7 +25,7 @@ const messages = {
   nas_busy: 'NAS 清單查詢中，請稍後重新整理。',
   nas_folder_limit: 'NAS 資料夾數量超過本次測試上限，未顯示不完整的清單。',
   nas_invalid_reply: 'NAS 清單回覆格式有誤，已停止顯示。',
-  nas_reader_update_required: 'NAS 清單已連線；請更新 nas_catalog_reader.py 並重啟容器，才能開啟資料夾與下載。',
+  nas_reader_update_required: 'NAS 清單已連線；請由管理者更新 nas_catalog_reader.py 並重啟容器一次，以啟用最新功能；不必為每個檔案或老師重複更新。',
   nas_handle_expired: '資料夾連結已過期或服務已重啟，請回到 NAS 首頁重新開啟。',
   nas_invalid_handle: '資料夾連結無法使用，請回到 NAS 首頁重新開啟。',
   nas_invalid_request: 'NAS 操作參數有誤，請重新開啟資料夾。',
@@ -38,7 +44,7 @@ export class ApiError extends Error {
 }
 export function apiClient(tokenProvider, transport = fetch) {
   return async (path, method = 'GET', payload, signal) => {
-    if (!['/v1/session', '/v1/folders', '/v1/shares', '/v1/nas-folders', '/v1/nas-entries', '/v1/nas-file-chunk', '/v1/nas-enrollment-key', '/v1/nas-enroll', '/v1/managed-folders', '/v1/managed-shares', '/v1/managed-open'].includes(path)) throw new Error('Unsupported endpoint');
+    if (!['/v1/session', '/v1/folders', '/v1/shares', '/v1/nas-folders', '/v1/nas-entries', '/v1/nas-file-chunk', '/v1/nas-enrollment-key', '/v1/nas-enroll', '/v1/managed-folders', '/v1/managed-shares', '/v1/managed-open', '/v1/nas-upload-start', '/v1/nas-upload-chunk', '/v1/nas-upload-finish', '/v1/nas-upload-abort'].includes(path)) throw new Error('Unsupported endpoint');
     const token = await tokenProvider();
     const response = await transport(API_ORIGIN + path, { method, signal, credentials: 'omit',
       redirect: 'error', cache: 'no-store', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },

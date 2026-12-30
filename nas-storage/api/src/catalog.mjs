@@ -1,9 +1,11 @@
+import { uploadInput, uploadResult } from './upload.mjs';
 import { fail, json, failure } from './errors.mjs';
 const nameOK = name => typeof name === 'string' && name.length > 0 && name.length <= 255 &&
   !/[\\/:*?"<>|\u0000-\u001f\u007f]/.test(name) && !/[. ]$/.test(name) && name !== '.' && name !== '..';
 const idOK = id => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id);
 export const CHUNK_SIZE = 128 * 1024, MAX_DOWNLOAD = 25 * 1024 * 1024;
 export function nativeInput(op, data = {}) {
+  if (op.startsWith('upload_')) return uploadInput(op, data, true);
   const controls = { enrollment_key: [], enroll_web: ['challenge', 'wrappedKey', 'iv', 'ciphertext', 'replace'],
     create_folder: ['folderId', 'name', 'nativeId'], bind_folder: ['folderId', 'name', 'nativeId'], open_shared: ['nativeId'] };
   if (Object.hasOwn(controls, op)) {
@@ -40,7 +42,7 @@ export function catalogResult(data) {
     ids.add(folder.id);
     return { id: folder.id, name: folder.name, source: 'nas', permissions: { read: true, upload: false, delete: false } };
   });
-  return { share: data.share, folders, readOnly: true, browseEnabled: [2, 3].includes(data.protocol), controlsEnabled: data.protocol === 3 };
+  return { share: data.share, folders, readOnly: true, browseEnabled: [2, 3, 4].includes(data.protocol), controlsEnabled: [3, 4].includes(data.protocol), uploadsEnabled: data.protocol === 4 };
 }
 export function entriesResult(data, input) {
   if (data?.folderId !== input.folderId || !nameOK(data?.name) || !nameOK(data?.share) || !idOK(data.version) ||
@@ -95,7 +97,7 @@ export class NasCatalogBridge {
         if (sockets.length) return json({ error: 'nas_already_connected' }, 409);
         const pair = new WebSocketPair(), client = pair[0], server = pair[1];
         const protocol = request.headers.get('X-Nas-Catalog-Protocol');
-        this.ctx.acceptWebSocket(server, ['catalog-agent', ...(['2', '3'].includes(protocol) ? ['catalog-v2'] : ['catalog-v1']), ...(protocol === '3' ? ['catalog-v3'] : [])]);
+        this.ctx.acceptWebSocket(server, ['catalog-agent', ...(['2', '3', '4'].includes(protocol) ? ['catalog-v2'] : ['catalog-v1']), ...(['3', '4'].includes(protocol) ? ['catalog-v3'] : []), ...(protocol === '4' ? ['catalog-v4'] : [])]);
         return new Response(null, { status: 101, webSocket: client });
       }
       if (request.method !== 'POST') fail(405, 'method_not_allowed');
@@ -105,6 +107,7 @@ export class NasCatalogBridge {
       if (!sockets.length) fail(503, 'nas_not_connected');
       if (op !== 'list_roots' && !this.ctx.getWebSockets('catalog-v2').includes(sockets[0])) fail(503, 'nas_reader_update_required');
       if ((!['list_roots', 'list_entries', 'read_chunk'].includes(op) || input.scope) && !this.ctx.getWebSockets('catalog-v3').includes(sockets[0])) fail(503, 'nas_reader_update_required');
+      if (op.startsWith('upload_') && !this.ctx.getWebSockets('catalog-v4').includes(sockets[0])) fail(503, 'nas_reader_update_required');
       if (this.pending.size >= 4) fail(429, 'nas_busy');
       const id = crypto.randomUUID();
       return await new Promise(resolve => {
@@ -127,13 +130,13 @@ export class NasCatalogBridge {
       if (!this.pending.has(id)) return;
       if (message.error) {
         const errors = new Set(['nas_account_not_linked', 'nas_access_denied', 'nas_unavailable', 'nas_folder_limit', 'nas_invalid_handle',
-          'nas_busy', 'nas_enrollment_expired', 'nas_enrollment_invalid', 'nas_already_linked', 'nas_shared_folder_unavailable', 'nas_name_exists', 'nas_handle_expired', 'nas_invalid_request', 'nas_entry_limit', 'nas_directory_changed', 'nas_file_changed', 'nas_download_limit']);
+          'nas_upload_busy', 'nas_upload_storage', 'nas_upload_expired', 'nas_upload_integrity', 'nas_upload_incomplete', 'nas_busy', 'nas_enrollment_expired', 'nas_enrollment_invalid', 'nas_already_linked', 'nas_shared_folder_unavailable', 'nas_name_exists', 'nas_handle_expired', 'nas_invalid_request', 'nas_entry_limit', 'nas_directory_changed', 'nas_file_changed', 'nas_download_limit']);
         if (!errors.has(message.error)) throw new Error('invalid');
         const status = message.error === 'nas_access_denied' ? 403 : ['nas_handle_expired', 'nas_directory_changed', 'nas_file_changed'].includes(message.error) ? 409 : message.error === 'nas_download_limit' ? 413 : 503;
         this.settle(id, json({ error: message.error }, status)); return;
       }
       const input = this.pending.get(id).input;
-      const result = input.op === 'list_roots' ? catalogResult(message) : input.op === 'list_entries' ? entriesResult(message, input) : input.op === 'read_chunk' ? chunkResult(message, input) : controlsResult(message, input);
+      const result = input.op.startsWith('upload_') ? uploadResult(message, input) : input.op === 'list_roots' ? catalogResult(message) : input.op === 'list_entries' ? entriesResult(message, input) : input.op === 'read_chunk' ? chunkResult(message, input) : controlsResult(message, input);
       this.settle(id, json(result));
     } catch {
       socket.close(1008, 'Invalid catalog reply');
