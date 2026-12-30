@@ -28,7 +28,31 @@ REPARSE_POINT = 0x400
 
 
 class CatalogError(Exception):
+    def __init__(self, code, diagnostic=None):
+        super().__init__(code)
+        self.diagnostic = diagnostic
+
+
+class SetupError(Exception):
+    """A fixed setup code, never an exception message containing credentials."""
     pass
+
+
+def safe_diagnostic(error, stage):
+    # No str(error), args, paths, credentials, or server-provided text.
+    kind = type(error).__name__
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", kind):
+        kind = "Exception"
+    result = "stage=" + stage + " type=" + kind
+    status = getattr(error, "ntstatus", None)
+    if status is None:
+        status = getattr(error, "status", None)
+    if type(status) is int and 0 <= status <= 0xFFFFFFFF:
+        result += " ntstatus=0x" + format(status, "08X")
+    number = getattr(error, "errno", None)
+    if type(number) is int and 0 <= number <= 65535:
+        result += " errno=" + str(number)
+    return result
 
 
 def component(value):
@@ -115,9 +139,12 @@ class CatalogReader:
                    "auth_protocol": "ntlm", "require_signing": True}
         root = "\\\\" + self.config["host"] + "\\" + self.config["share"]
         folders = []
+        stage = "smb_client"
         try:
             self.smb.ClientConfig(skip_dfs=True, require_secure_negotiate=True)
+            stage = "smb_login"
             self.smb.register_session(self.config["host"], **options)
+            stage = "share_list"
             with self.smb.scandir(root, **options) as entries:
                 examined = 0
                 for entry in entries:
@@ -128,6 +155,7 @@ class CatalogReader:
                     if not component(name):
                         continue
                     try:
+                        stage = "folder_access"
                         if not entry.is_dir(follow_symlinks=False):
                             continue
                         if entry.stat(follow_symlinks=False).st_file_attributes & REPARSE_POINT:
@@ -153,10 +181,10 @@ class CatalogReader:
             raise
         except OSError as error:
             if error.errno in (errno.EACCES, errno.EPERM):
-                raise CatalogError("nas_access_denied") from None
-            raise CatalogError("nas_unavailable") from None
-        except Exception:
-            raise CatalogError("nas_unavailable") from None
+                raise CatalogError("nas_access_denied", safe_diagnostic(error, stage)) from None
+            raise CatalogError("nas_unavailable", safe_diagnostic(error, stage)) from None
+        except Exception as error:
+            raise CatalogError("nas_unavailable", safe_diagnostic(error, stage)) from None
         finally:
             self.smb.reset_connection_cache(connection_cache=cache, fail_on_error=False)
 
@@ -204,7 +232,7 @@ def hidden_input(prompt):
 
 def enroll(path):
     if not sys.stdin.isatty():
-        raise ValueError("An interactive TTY is required for enrollment")
+        raise SetupError("TTY_REQUIRED")
     if Path(path).exists():
         config = load_config(path)
     else:
@@ -220,9 +248,23 @@ def enroll(path):
     username = input("NAS username (case preserved): ").strip()
     config["accounts"][email] = {"username": username, "password": hidden_input("NAS password (hidden, stays on this NAS): "),
                                  "binding_id": uuid.uuid4().hex}
+    print("Step 1/3: Checking settings format.", flush=True)
+    if not re.fullmatch(r"[a-f0-9]{64}", config.get("token", "")):
+        raise SetupError("CATALOG_TOKEN_FORMAT_INVALID")
+    try:
+        validate(config)
+    except ValueError:
+        raise SetupError("SETTINGS_FORMAT_INVALID") from None
+    if not os.path.ismount("/config") and str(path) == DEFAULT_CONFIG:
+        raise SetupError("CONFIG_VOLUME_NOT_MOUNTED")
     # Confirm native account read access before saving credentials locally.
+    print("Step 2/3: Checking encrypted SMB login and readable folders.", flush=True)
     result = CatalogReader(config).list_roots(email)
-    save_config(path, config)
+    print("Step 3/3: Saving local binding.", flush=True)
+    try:
+        save_config(path, config)
+    except Exception as error:
+        raise SetupError("CONFIG_SAVE_FAILED " + safe_diagnostic(error, "config_save")) from None
     print("Binding saved locally; readable folders:", len(result["folders"]))
 
 
@@ -248,6 +290,15 @@ def main():
             asyncio.run(serve(args.config))
     except KeyboardInterrupt:
         print("Catalogue reader stopped.")
+    except SetupError as error:
+        print("Catalogue setup failed:", str(error))
+        raise SystemExit(1) from None
+    except CatalogError as error:
+        print("Catalogue setup failed:", str(error), error.diagnostic or "")
+        raise SystemExit(1) from None
+    except getpass.GetPassWarning:
+        print("Catalogue setup failed: HIDDEN_INPUT_UNAVAILABLE; use an interactive TTY.")
+        raise SystemExit(1) from None
     except Exception:
         print("Catalogue setup failed. Check local settings, file permissions and encrypted SMB access.")
         raise SystemExit(1) from None

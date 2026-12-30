@@ -2,6 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { catalogResult } from '../src/catalog.mjs';
 import worker, { service } from '../src/worker.mjs';
+test('public reader downloads preserve Python filenames without changing other assets', async () => {
+  const env = { ASSETS: { fetch: async () => new Response('public source') } };
+  const download = await worker.fetch(new Request('https://test.invalid/nas-setup/nas_catalog_reader.py'), env);
+  assert.equal(download.headers.get('Content-Disposition'), 'attachment; filename="nas_catalog_reader.py"');
+  assert.equal(download.headers.get('X-Content-Type-Options'), 'nosniff');
+  const page = await worker.fetch(new Request('https://test.invalid/nas-storage/login-test'), env);
+  assert.equal(page.headers.get('Content-Disposition'), null);
+});
 test('native catalogue returns only names and opaque IDs with no write permissions', () => {
   const result = catalogResult({ share: 'Test share', folders: [{ id: 'a'.repeat(64), name: 'Photos', password: 'never-return', path: 'never-return' }] });
   assert.equal(result.readOnly, true); assert.equal(result.folders[0].permissions.upload, false);

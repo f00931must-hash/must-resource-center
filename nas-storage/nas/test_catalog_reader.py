@@ -1,4 +1,6 @@
 import errno
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -8,7 +10,7 @@ import unittest
 import warnings
 from unittest.mock import patch
 
-from nas_catalog_reader import CatalogReader, CatalogError, SHARE, BRIDGE, load_config, save_config, serve, enroll, hidden_input
+from nas_catalog_reader import CatalogReader, CatalogError, SetupError, SHARE, BRIDGE, load_config, save_config, serve, enroll, hidden_input
 
 
 def configuration():
@@ -49,6 +51,44 @@ class FakeSMB:
 
 
 class ReaderTests(unittest.TestCase):
+    def test_smb_diagnostics_do_not_disclose_exception_text_or_paths(self):
+        from smbprotocol.exceptions import SMBOSError
+        smb = FakeSMB([])
+        smb.register_session = lambda *a, **kw: (_ for _ in ()).throw(
+            SMBOSError(0xC000006D, 'secret-path-password-token', error_code=errno.EACCES))
+        with self.assertRaises(CatalogError) as caught:
+            CatalogReader(configuration(), smb).list_roots('teacher@example.invalid')
+        self.assertEqual(str(caught.exception), 'nas_access_denied')
+        self.assertEqual(caught.exception.diagnostic, 'stage=smb_login type=SMBOSError ntstatus=0xC000006D errno=13')
+        self.assertNotIn('secret', caught.exception.diagnostic)
+
+    def test_invalid_bridge_key_is_rejected_before_smb_login(self):
+        with patch('nas_catalog_reader.sys.stdin.isatty', return_value=True), \
+             patch('nas_catalog_reader.Path.exists', return_value=False), \
+             patch('nas_catalog_reader.hidden_input', side_effect=['invalid-key', 'fake-password']), \
+             patch('builtins.input', side_effect=['', 'teacher@example.invalid', 'F00931']), \
+             patch('nas_catalog_reader.CatalogReader') as reader, \
+             contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(SetupError, '^CATALOG_TOKEN_FORMAT_INVALID$'):
+                enroll('/unused/config.json')
+            reader.assert_not_called()
+
+    def test_save_failure_is_identified_after_successful_read_without_disclosing_os_error(self):
+        output = io.StringIO()
+        with patch('nas_catalog_reader.sys.stdin.isatty', return_value=True), \
+             patch('nas_catalog_reader.Path.exists', return_value=False), \
+             patch('nas_catalog_reader.hidden_input', side_effect=['a' * 64, 'fake-password']), \
+             patch('builtins.input', side_effect=['', 'teacher@example.invalid', 'F00931']), \
+             patch('nas_catalog_reader.CatalogReader') as reader, \
+             patch('nas_catalog_reader.save_config', side_effect=PermissionError(errno.EACCES, 'secret-password-path')), \
+             contextlib.redirect_stdout(output):
+            reader.return_value.list_roots.return_value = {'folders': []}
+            with self.assertRaises(SetupError) as caught:
+                enroll('/unused/config.json')
+        self.assertIn('CONFIG_SAVE_FAILED stage=config_save type=PermissionError errno=13', str(caught.exception))
+        self.assertIn('Step 3/3', output.getvalue())
+        self.assertNotIn('secret-password-path', str(caught.exception))
+
     def test_native_read_checks_and_reparse_points(self):
         smb = FakeSMB([Entry('活動照片'), Entry('denied'), Entry('junction', 0x400),
                        Entry('../outside'), Entry('ordinary-file', directory=False), Entry('changed_to_junction')])
@@ -101,7 +141,7 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
         import getpass
         with patch('nas_catalog_reader.sys.stdin.isatty', return_value=False), \
              patch('nas_catalog_reader.getpass.getpass') as prompt:
-            with self.assertRaises(ValueError): enroll('/unused/config.json')
+            with self.assertRaises(SetupError): enroll('/unused/config.json')
             prompt.assert_not_called()
         def echo_warning(*args):
             warnings.warn('Cannot control echo', getpass.GetPassWarning)

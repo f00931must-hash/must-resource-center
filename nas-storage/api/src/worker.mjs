@@ -68,7 +68,15 @@ export default {
     if (!url.pathname.startsWith('/v1/')) {
       if (request.method !== 'GET' && request.method !== 'HEAD') return json({ error: 'method_not_allowed' }, 405);
       if (url.pathname === '/') return Response.redirect(url.origin + '/nas-storage/login-test.html', 302);
-      return env.ASSETS ? env.ASSETS.fetch(request) : json({ error: 'not_found' }, 404);
+      if (!env.ASSETS) return json({ error: 'not_found' }, 404);
+      const asset = await env.ASSETS.fetch(request);
+      const downloads = new Set(['nas_catalog_reader.py', 'nas_catalog_start.py', 'requirements-catalog.txt']);
+      const filename = url.pathname.startsWith('/nas-setup/') ? url.pathname.slice('/nas-setup/'.length) : '';
+      if (!asset.ok || !downloads.has(filename)) return asset;
+      const headers = new Headers(asset.headers);
+      headers.set('Content-Disposition', `attachment; filename="${filename}"`);
+      headers.set('X-Content-Type-Options', 'nosniff');
+      return new Response(asset.body, { status: asset.status, headers });
     }
     const origin = request.headers.get('origin'), cors = {};
     if (origin && origin !== env.ALLOWED_ORIGIN && origin !== url.origin) return json({ error: 'origin_denied' }, 403);
