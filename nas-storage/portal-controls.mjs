@@ -1,3 +1,4 @@
+import { inspectShares } from './sharing-sync.mjs';
 import { folderIcon } from './location.mjs';
 const $ = id => document.getElementById(id);
 const bytes = value => Uint8Array.from(atob(value), c => c.charCodeAt(0));
@@ -14,18 +15,26 @@ export async function sealEnrollment(keyInfo, email, username, password, cryptoA
     return { challenge: keyInfo.challenge, iv: b64(iv), wrappedKey: b64(wrappedKey), ciphertext: b64(ciphertext) };
   } finally { plain.fill(0); }
 }
-export function portalControls({ api, run, context, open, refreshNas, currentFolder }) {
-  let folders = [], selected = null, retry = null;
+export function portalControls({ api, run, context, open, refreshNas, currentFolder, onFoldersChanged = async () => {} }) {
+  let folders = [], unavailable = [], selected = null, retry = null, dirty = false;
   const message = value => { $('managedStatus').textContent = value; };
   function reset() {
-    folders = []; selected = null; retry = null;
+    folders = []; unavailable = []; selected = null; retry = null; dirty = false;
     $('managedFolders').replaceChildren(); $('managedMembers').replaceChildren(); $('managedDetails').hidden = true;
     $('enrollForm').reset(); $('enrollPanel').hidden = true; $('nativeControls').hidden = true;
   }
   async function load(signal) {
-    const { epoch } = context(), result = await api('/v1/managed-folders', 'GET', undefined, signal);
+    const { epoch } = context(); message('正在同步 NAS 資料夾狀態…');
+    const result = await api('/v1/managed-folders', 'GET', undefined, signal);
     if (signal.aborted || context().epoch !== epoch) return;
-    folders = result.folders; render();
+    const checked = await inspectShares(api, result.folders, signal);
+    if (signal.aborted || context().epoch !== epoch) return;
+    folders = checked.folders; unavailable = checked.unavailable; dirty = false;
+    if (!folders.some(folder => folder.id === selected)) selected = null;
+    render();
+    message(checked.unconfirmed ? 'NAS 暫時無法完整確認，保留原分享設定；稍後會再同步。' :
+      unavailable.length ? '已同步；'+unavailable.length+' 個已刪除、移動或暫時無法存取的資料夾已收起。' : '已與 NAS 同步。');
+    await onFoldersChanged(folders, signal);
   }
   function render() {
     const { session } = context(); if (!session) return;
@@ -38,8 +47,8 @@ export function portalControls({ api, run, context, open, refreshNas, currentFol
       button.onclick = () => run(async signal => { selected = folder.id; render(); await open(folder, signal); }); card.append(button);
       const footer = document.createElement('div'); footer.className = 'managed-footer';
       const rights = document.createElement('span'); rights.className = 'rights-label';
-      rights.textContent = folder.canShare ? '我管理的資料夾' : folder.permissions.upload ? '可查看・下載・上傳' : '可查看・下載'; footer.append(rights);
-      if (folder.canShare) {
+      rights.textContent = folder.availability === 'unconfirmed' ? '尚待確認，點選可重試' : folder.canShare ? '我管理的資料夾' : folder.permissions.upload ? '可查看・下載・上傳' : '可查看・下載'; footer.append(rights);
+      if (folder.canShare && folder.availability !== 'unconfirmed') {
         const share = document.createElement('button'); share.textContent = '設定權限';
         share.setAttribute('aria-label', '設定「' + folder.name + '」的小家長權限');
         share.onclick = () => { selected = folder.id; render(); $('managedDetails').scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }; footer.append(share);
@@ -48,9 +57,15 @@ export function portalControls({ api, run, context, open, refreshNas, currentFol
     }
     if (!folders.length) {
       const note = document.createElement('p'); note.className = 'managed-empty';
-      note.textContent = session.role === 'assistant' ? '目前沒有老師分享給你的資料夾。' : '開啟 NAS 資料夾後，按「新增與分享資料夾」即可開始設定。'; $('managedFolders').append(note);
+      note.textContent = unavailable.length ? '目前沒有可開啟的分享資料夾，可稍後更新清單重新確認。' : session.role === 'assistant' ? '目前沒有老師分享給你的資料夾。' : '開啟 NAS 資料夾後，按「新增與分享資料夾」即可開始設定。'; $('managedFolders').append(note);
     }
-    const folder = folders.find(f => f.id === selected && f.canShare);
+    if (unavailable.length) {
+      const details = document.createElement('details'); details.className = 'managed-empty';
+      const summary = document.createElement('summary'); summary.textContent = unavailable.length+' 個暫時無法開啟的資料夾';
+      const note = document.createElement('p'); note.textContent = unavailable.map(folder=>folder.name).join('、')+'。目前未確認可存取，分享設定仍保留；按更新清單可重新確認。';
+      details.append(summary,note); $('managedFolders').append(details);
+    }
+    const folder = folders.find(f => f.id === selected && f.canShare && f.availability !== 'unconfirmed');
     $('managedDetails').hidden = !folder; $('managedMembers').replaceChildren();
     if (!folder) return;
     $('managedTitle').textContent = folder.name;
@@ -63,7 +78,7 @@ export function portalControls({ api, run, context, open, refreshNas, currentFol
       const granted = folder.grants[member.email]?.read === true;
       const uploadLabel = document.createElement('label'), upload = document.createElement('input');
       upload.type = 'checkbox'; upload.checked = folder.grants[member.email]?.upload === true;
-      upload.disabled = !!member.removed; upload.setAttribute('aria-label',member.displayName+' 允許上傳'); uploadLabel.append(upload,'允許上傳');
+      upload.disabled = !!member.removed; upload.onchange = () => { dirty = true; }; upload.setAttribute('aria-label',member.displayName+' 允許上傳'); uploadLabel.append(upload,'允許上傳');
       const save = document.createElement('button'); save.textContent = granted ? '儲存權限' : '授權查看／下載'; save.disabled = !!member.removed;
       const payload = { folderId: folder.id, version: folder.version, email: member.email };
       save.onclick = () => run(async signal => { await api('/v1/managed-shares', 'PUT', { ...payload, rights: { read: true, upload: upload.checked, delete: false } }, signal);
@@ -108,5 +123,5 @@ export function portalControls({ api, run, context, open, refreshNas, currentFol
       message('綁定完成，可讀取 ' + result.readableFolders + ' 個 NAS 資料夾。之後直接用 Google 登入即可。'); await refreshNas(signal, true); await load(signal);
     });
   };
-  return { load, reset, navigation };
+  return { load, reset, navigation, canAutoSync: () => !dirty };
 }

@@ -1,5 +1,5 @@
 import { sendUpload } from './native-upload.mjs';
-import { portalControls } from './portal-controls.mjs';
+import { portalControls } from './portal-controls.mjs?v=20261230-sync1';
 import { locationModel, renderCrumbs, folderIcon, visibleSize } from './location.mjs';
 import { getApps, initializeApp } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js';
 import { getAuth, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signOut } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js';
@@ -8,7 +8,7 @@ import { apiClient } from './api-client.mjs';
 import { collectDownload } from './native-download.mjs';
 const app = getApps().find(app => app.options.projectId === firebaseConfig.projectId) || initializeApp(firebaseConfig);
 const auth = getAuth(app), $ = id => document.getElementById(id);
-let session = null, epoch = 0, busy = false, cancel;
+let session = null, epoch = 0, busy = false, initializing = true, cancel;
 let nasTrail = [], nasShare = '', folderReady = false, transfer, uploadTransfer;
 const status = (message, error = false) => { $('status').textContent = message; $('status').dataset.error = String(error); };
 const api = apiClient(async () => {
@@ -19,6 +19,13 @@ const api = apiClient(async () => {
 });
 const managed = portalControls({ api, run: action => nativeRun(action), context: () => ({ session, epoch }),
   currentFolder: () => folderReady ? nasTrail.at(-1) : null,
+  onFoldersChanged: async (folders, signal) => {
+    const active = nasTrail.at(-1)?.workspaceId;
+    if (active && !folders.some(folder => folder.id === active)) {
+      $('uploadForm').reset(); $('uploadPanel').open = false;
+      await loadNas(signal);
+    }
+  },
   refreshNas: (signal, home = false) => home ? loadNas(signal) : nasTrail.length ? loadEntries(signal) : loadNas(signal),
   open: async (folder, signal) => {
     const snapshot = epoch;
@@ -207,10 +214,10 @@ if(location.hostname.endsWith('github.io')){
   $('releaseLabel').textContent='檔案與協作';
 }
 onAuthStateChanged(auth,async user=>{
-  const snapshot=++epoch;cancel?.abort();cancel=new AbortController();busy=false;clear();
+  const snapshot=++epoch;initializing=true;cancel?.abort();cancel=new AbortController();busy=false;clear();
   $('login').disabled=false;$('loginLarge').disabled=false;$('login').hidden=!!user;$('logout').hidden=!user;
   $('account').textContent=user?.email||'尚未登入';$('accountName').textContent=user?.displayName||'歡迎使用';$('avatar').textContent=(user?.displayName||'師').slice(0,1);
-  if(!user){status('');return;}
+  if(!user){initializing=false;status('');return;}
   status('正在確認入口權限…');
   try{
     const next=await api('/v1/session','GET',undefined,cancel.signal);if(snapshot!==epoch)return;
@@ -218,4 +225,16 @@ onAuthStateChanged(auth,async user=>{
     $('accountSettings').hidden=next.role==='assistant';await managed.load(cancel.signal);if(snapshot!==epoch)return;
     $('workspace').disabled=false;status('');await loadNas(cancel.signal,snapshot);
   }catch(error){if(snapshot===epoch&&error.name!=='AbortError')status(error.message||'目前無法讀取儲存空間。',true);}
+  finally { if (snapshot === epoch) initializing = false; }
 });
+
+let lastAutomaticSync = 0;
+function refreshSharesAutomatically() {
+  if (!session || busy || initializing || document.visibilityState !== 'visible' || !managed.canAutoSync() ||
+      document.activeElement?.closest('form') || Date.now() - lastAutomaticSync < 5000) return;
+  lastAutomaticSync = Date.now();
+  nativeRun(signal => managed.load(signal));
+}
+window.addEventListener('focus', refreshSharesAutomatically);
+document.addEventListener('visibilitychange', refreshSharesAutomatically);
+setInterval(refreshSharesAutomatically, 60000);
