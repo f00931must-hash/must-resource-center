@@ -4,6 +4,19 @@ const BRIDGE = ORIGIN + '/must-resource-center/helper-accounts/session-bridge.ht
 const RETURN = ORIGIN + '/must-resource-center/';
 export async function prepareHelperSession({ auth, system, signInWithCustomToken, signOut, setPersistence, browserLocalPersistence }) {
   if (!helperAccounts.enabled) return { logout: () => signOut(auth), beforeGoogleLogin: async () => {}, system };
+  const loginButton = document.getElementById('loginBtn');
+  if (loginButton) {
+    loginButton.textContent = '老師使用 Google 登入';
+    const helperLink = document.createElement('a');
+    helperLink.href = RETURN; helperLink.textContent = '小幫手：回入口使用帳號密碼登入';
+    helperLink.style.cssText = 'display:block;margin:16px 0;text-align:center;';
+    loginButton.after(helperLink);
+  }
+  const progress = document.createElement('div');
+  progress.setAttribute('role', 'status'); progress.setAttribute('aria-live', 'polite');
+  progress.textContent = '正在確認登入身分，請稍候…';
+  progress.style.cssText = 'position:fixed;inset:0;z-index:9999;display:grid;place-items:center;background:#f6f8f9f5;color:#384d45;font:18px system-ui;';
+  document.body.append(progress);
   const pending = new Map(), frame = document.createElement('iframe');
   frame.hidden = true; frame.title = '資源教室登入銜接'; frame.referrerPolicy = 'same-origin';
   let readyResolve, sessionId = null, ownUid = null, portalUid = null, mode = 'unknown', initializing = true, stopped = false, renewal;
@@ -48,16 +61,30 @@ export async function prepareHelperSession({ auth, system, signInWithCustomToken
     await Promise.race([ready, new Promise((_, reject) => setTimeout(() => reject(new Error('bridge_timeout')), 8000))]);
     await auth.authStateReady(); const state = await request('mode'); mode = state.mode; portalUid = state.uid || null;
     if (mode === 'helper') {
-      // Never let a teacher's old child-project session survive a helper login.
-      if (auth.currentUser) await signOut(auth);
-      stage = 'exchange';
-      const response = await request('exchange');
-      if (typeof response.customToken !== 'string' || !response.uid || !response.sessionId || response.projectId !== auth.app.options.projectId) throw new Error('invalid_bridge_reply');
-      stage = 'sign-in';
-      await setPersistence(auth, browserLocalPersistence);
-      const result = await signInWithCustomToken(auth, response.customToken);
-      if (result.user.uid !== response.uid) { await signOut(auth); throw new Error('identity_mismatch'); }
-      sessionId = response.sessionId; ownUid = response.uid;
+      progress.textContent = '正在登入小幫手後台，請稍候…';
+      const existing = auth.currentUser ? await auth.currentUser.getIdTokenResult() : null;
+      const claims = existing?.claims;
+      const reusable = existing?.signInProvider === 'custom' && claims?.helperBridge === 1 &&
+        claims.helperPortalUid === portalUid && claims.helperProject === auth.app.options.projectId &&
+        typeof claims.helperSessionId === 'string' && /^[a-f0-9-]{36}$/.test(claims.helperSessionId) &&
+        Number(claims.exp) * 1000 > Date.now() + 60000;
+      if (reusable) {
+        // Revalidate live permissions before reusing the existing child Auth session.
+        stage = 'renew';
+        await request('renew', { sessionId: claims.helperSessionId });
+        sessionId = claims.helperSessionId; ownUid = auth.currentUser.uid;
+      } else {
+        // Never let a teacher's old child-project session survive a helper login.
+        if (auth.currentUser) await signOut(auth);
+        stage = 'exchange';
+        const response = await request('exchange');
+        if (typeof response.customToken !== 'string' || !response.uid || !response.sessionId || response.projectId !== auth.app.options.projectId) throw new Error('invalid_bridge_reply');
+        stage = 'sign-in';
+        await setPersistence(auth, browserLocalPersistence);
+        const result = await signInWithCustomToken(auth, response.customToken);
+        if (result.user.uid !== response.uid) { await signOut(auth); throw new Error('identity_mismatch'); }
+        sessionId = response.sessionId; ownUid = response.uid;
+      }
       renewal = setInterval(() => {
         if (document.hidden || !sessionId || auth.currentUser?.uid !== ownUid) return;
         void request('renew', { sessionId }).catch(async error => { if (!['helper_unavailable', 'nas_not_connected', 'nas_timeout', 'bridge_timeout'].includes(error.code || error.message)) { await disconnect(); report(); } });
@@ -66,7 +93,7 @@ export async function prepareHelperSession({ auth, system, signInWithCustomToken
   } catch (error) {
     // Legacy Google users keep their original path if the optional bridge is offline.
     if (mode === 'helper' || await currentCustom()) { await disconnect(); report(error); }
-  } finally { initializing = false; }
+  } finally { initializing = false; progress.remove(); }
   return {
     async logout() {
       if (mode === 'helper') {
