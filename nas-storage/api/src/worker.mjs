@@ -6,6 +6,7 @@ import { portalReader } from './portal.mjs';
 import { command } from './workspace.mjs';
 import { fail, json, failure } from './errors.mjs';
 import { nativeInput } from './catalog.mjs';
+import { helperInput } from './helper-rpc.mjs';
 export { NasCatalogBridge } from './catalog.mjs';
 const allowed = new Set(['/v1/session', '/v1/folders', '/v1/shares', '/v1/nas-folders', '/v1/nas-entries', '/v1/nas-file-chunk', '/v1/nas-enrollment-key', '/v1/nas-enroll', '/v1/managed-folders', '/v1/managed-shares', '/v1/managed-open', '/v1/nas-upload-start', '/v1/nas-upload-chunk', '/v1/nas-upload-finish', '/v1/nas-upload-abort']);
 async function body(request) {
@@ -13,14 +14,14 @@ async function body(request) {
   const reader = request.body?.getReader(); if (!reader) fail(400, 'invalid_request');
   let length = 0; const chunks = [];
   while (true) { const { done, value } = await reader.read(); if (done) break;
-    length += value.length; if (length > (new URL(request.url).pathname === '/v1/nas-upload-chunk' ? 196608 : new URL(request.url).pathname === '/v1/nas-enroll' ? 16384 : 4096)) { await reader.cancel(); fail(413, 'request_too_large'); } chunks.push(value); }
+    length += value.length; if (length > (new URL(request.url).pathname.startsWith('/helper/') ? 32768 : new URL(request.url).pathname === '/v1/nas-upload-chunk' ? 196608 : new URL(request.url).pathname === '/v1/nas-enroll' ? 16384 : 4096)) { await reader.cancel(); fail(413, 'request_too_large'); } chunks.push(value); }
   const bytes = new Uint8Array(length); let offset = 0;
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
   try { const data = JSON.parse(new TextDecoder().decode(bytes));
     if (!data || Array.isArray(data) || typeof data !== 'object') fail(400, 'invalid_request'); return data;
   } catch { fail(400, 'invalid_request'); }
 }
-export function service({ verify, portal, workspaces, catalog = async () => fail(503, 'nas_not_configured') }) {
+export function service({ verify, portal, workspaces, passwordSession = async () => fail(403, 'portal_access_denied'), catalog = async () => fail(503, 'nas_not_configured') }) {
   return async request => {
     const url = new URL(request.url);
     if (url.search) fail(400, 'query_not_supported');
@@ -28,7 +29,14 @@ export function service({ verify, portal, workspaces, catalog = async () => fail
     const methods = ['/v1/session', '/v1/nas-folders'].includes(url.pathname) ? ['GET'] : ['/v1/nas-entries', '/v1/nas-file-chunk', '/v1/nas-enrollment-key', '/v1/nas-enroll', '/v1/managed-open', '/v1/nas-upload-start', '/v1/nas-upload-chunk', '/v1/nas-upload-finish', '/v1/nas-upload-abort'].includes(url.pathname) ? ['POST'] : ['/v1/folders', '/v1/managed-folders'].includes(url.pathname) ? ['GET', 'POST'] : ['PUT', 'DELETE'];
     if (!methods.includes(request.method)) fail(405, 'method_not_allowed');
     const token = bearer(request), identity = await verify(token);
-    const record = await portal.user(identity.email, token), actor = principal(identity, record);
+    const record = await portal.user(identity.email, token);
+    if (['password', 'custom'].includes(identity.provider)) {
+      if (record?.role !== 'assistant') fail(403, 'portal_access_denied');
+      const state = await passwordSession(token, identity);
+      if (state.email !== identity.email || state.ownerEmail !== record.ownerEmail || state.resetRequired !== false) fail(403, 'portal_access_denied');
+      identity.passwordAuthorized = true;
+    }
+    const actor = principal(identity, record);
     if (!actor) fail(403, 'portal_access_denied');
     const controlled = await controlsService({ request, actor, token, portal, catalog, workspaces, body });
     if (controlled) return controlled;
@@ -72,7 +80,8 @@ export default {
         return json({ error: 'access_denied' }, 403);
       return env.CATALOG.get(env.CATALOG.idFromName('reader')).fetch(request);
     }
-    if (!url.pathname.startsWith('/v1/')) {
+    const helperPath = url.pathname.startsWith('/helper/v1/');
+    if (!url.pathname.startsWith('/v1/') && !helperPath) {
       if (request.method !== 'GET' && request.method !== 'HEAD') return json({ error: 'method_not_allowed' }, 405);
       if (url.pathname === '/') return Response.redirect(url.origin + '/nas-storage/login-test.html', 302);
       if (!env.ASSETS) return json({ error: 'not_found' }, 404);
@@ -94,7 +103,20 @@ export default {
         response = new Response(null, { status: 204, headers: {
           'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
           'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Max-Age': '600' } });
+      } else if (helperPath) {
+        if (request.method !== 'POST' || url.search) fail(400, 'invalid_helper_request');
+        const token = bearer(request), identity = await verifier(env.FIREBASE_PROJECT_ID)(token);
+        const path = url.pathname.replace('/helper', '');
+        const input = helperInput({ path: path === '/v1/health' ? '/healthz' : path, token, body: await body(request) });
+        response = await env.CATALOG.get(env.CATALOG.idFromName('reader')).fetch('https://catalog.internal/helper', {
+          method: 'POST', body: JSON.stringify({ email: identity.email, ...input }) });
       } else response = await service({ verify: verifier(env.FIREBASE_PROJECT_ID), portal: portalReader(env.FIREBASE_PROJECT_ID),
+        passwordSession: async (token, identity) => {
+          const result = await env.CATALOG.get(env.CATALOG.idFromName('reader')).fetch('https://catalog.internal/helper', {
+            method: 'POST', body: JSON.stringify({ email: identity.email, op: 'helper_request', path: '/v1/session', token, body: {} }) });
+          if (!result.ok) fail(403, 'portal_access_denied');
+          const state = await result.json(); if (state.ok !== true) fail(403, 'portal_access_denied'); return state;
+        },
         catalog: async (actor, input) => {
           if (!/^[a-f0-9]{64}$/.test(env.CATALOG_TOKEN || '')) fail(503, 'nas_not_configured');
           const result = await env.CATALOG.get(env.CATALOG.idFromName('reader')).fetch('https://catalog.internal/list', {
@@ -121,3 +143,4 @@ export class NasWorkspace {
     catch (error) { return failure(error); }
   }
 }
+

@@ -1,4 +1,5 @@
 import { uploadInput, uploadResult } from './upload.mjs';
+import { helperInput, helperResult } from './helper-rpc.mjs';
 import { fail, json, failure } from './errors.mjs';
 const nameOK = name => typeof name === 'string' && name.length > 0 && name.length <= 255 &&
   !/[\\/:*?"<>|\u0000-\u001f\u007f]/.test(name) && !/[. ]$/.test(name) && name !== '.' && name !== '..';
@@ -97,14 +98,15 @@ export class NasCatalogBridge {
         if (sockets.length) return json({ error: 'nas_already_connected' }, 409);
         const pair = new WebSocketPair(), client = pair[0], server = pair[1];
         const protocol = request.headers.get('X-Nas-Catalog-Protocol');
-        this.ctx.acceptWebSocket(server, ['catalog-agent', ...(['2', '3', '4'].includes(protocol) ? ['catalog-v2'] : ['catalog-v1']), ...(['3', '4'].includes(protocol) ? ['catalog-v3'] : []), ...(protocol === '4' ? ['catalog-v4'] : [])]);
+        this.ctx.acceptWebSocket(server, ['catalog-agent', ...(['2', '3', '4'].includes(protocol) ? ['catalog-v2'] : ['catalog-v1']), ...(['3', '4'].includes(protocol) ? ['catalog-v3'] : []), ...(protocol === '4' ? ['catalog-v4'] : []), ...(request.headers.get('X-Nas-Helper-Protocol') === '1' ? ['helper-v1'] : [])]);
         return new Response(null, { status: 101, webSocket: client });
       }
       if (request.method !== 'POST') fail(405, 'method_not_allowed');
       const data = await request.json();
       if (typeof data.email !== 'string' || !/^[^\s@/]+@[^\s@/]+$/.test(data.email)) fail(400, 'invalid_request');
-      const { email, op = 'list_roots', ...args } = data, input = nativeInput(op, args);
+      const { email, op = 'list_roots', ...args } = data, input = op === 'helper_request' ? helperInput(args) : nativeInput(op, args);
       if (!sockets.length) fail(503, 'nas_not_connected');
+      if (op === 'helper_request' && !this.ctx.getWebSockets('helper-v1').includes(sockets[0])) fail(503, 'helper_reader_update_required');
       if (op !== 'list_roots' && !this.ctx.getWebSockets('catalog-v2').includes(sockets[0])) fail(503, 'nas_reader_update_required');
       if ((!['list_roots', 'list_entries', 'read_chunk'].includes(op) || input.scope) && !this.ctx.getWebSockets('catalog-v3').includes(sockets[0])) fail(503, 'nas_reader_update_required');
       if (op.startsWith('upload_') && !this.ctx.getWebSockets('catalog-v4').includes(sockets[0])) fail(503, 'nas_reader_update_required');
@@ -136,6 +138,9 @@ export class NasCatalogBridge {
         this.settle(id, json({ error: message.error }, status)); return;
       }
       const input = this.pending.get(id).input;
+      if (input.op === 'helper_request') {
+        const reply = helperResult(message, input); this.settle(id, json(reply.body, reply.status)); return;
+      }
       const result = input.op.startsWith('upload_') ? uploadResult(message, input) : input.op === 'list_roots' ? catalogResult(message) : input.op === 'list_entries' ? entriesResult(message, input) : input.op === 'read_chunk' ? chunkResult(message, input) : controlsResult(message, input);
       this.settle(id, json(result));
     } catch {
