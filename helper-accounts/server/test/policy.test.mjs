@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { commands } from '../policy.mjs';
+import { commands, validPassword } from '../policy.mjs';
 
 const password = 'test-only-not-a-real-password';
 const identity = { uid: 'teacher-uid', email: 'teacher@example.edu', provider: 'google.com', emailVerified: true, authTime: 100, now: 110 };
@@ -111,4 +111,9 @@ test('membership change during Auth update cannot become an active binding', asy
   const f = fixture(), member = f.store.member; let targetReads = 0;
   f.store.member = async email => { const value = await member(email); if (email === input.email && ++targetReads > 1) return { ...value, ownerEmail: 'new@example.edu' }; return value; };
   await assert.rejects(f.service.enable(identity, input), { code: 'membership_changed' }); assert.equal(f.bindings.size, 0);
+});
+
+test('six-character passwords need no symbol or mixed-case requirements', () => {
+  for (const value of ['123456', 'abcdef', 'ABCDEF']) assert.equal(validPassword(value), value);
+  for (const value of ['1234', '12345']) assert.throws(() => validPassword(value), { code: 'password_policy' });
 });

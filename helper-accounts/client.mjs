@@ -12,7 +12,7 @@ const messages = {
   password_already_configured: '已設定過密碼，請改用重設密碼。',
   password_not_configured: '尚未設定密碼，請先啟用帳號密碼登入。',
   account_busy: '帳號正在處理中，請稍後再試。',
-  password_policy: '密碼需為 12～128 個字元。',
+  password_policy: '密碼需為 6～128 個字元。',
   membership_changed: '歸屬或帳號狀態已變更，請重新確認。'
 };
 export function helperUi({ auth, toast }) {
@@ -65,11 +65,11 @@ export function helperUi({ auth, toast }) {
     const dialog = document.createElement('dialog'); dialog.className = 'helper-password-dialog';
     const form = element('form'), title = element('h3', '設定小幫手登入密碼');
     form.append(title, element('p', '帳號：' + email), element('p', '只變更平台密碼，保留原 Google 帳號、資料及授權。'));
-    const password = field(form, '臨時密碼（至少 12 個字元）', 'password', 'new-password'); password.minLength = 12; password.maxLength = 128;
+    const password = field(form, '臨時密碼（至少 6 個字元）', 'password', 'new-password'); password.minLength = 6; password.maxLength = 128;
     const show = element('button', '顯示／隱藏密碼', 'btn ghost'); show.type = 'button'; show.onclick = () => { password.type = password.type === 'password' ? 'text' : 'password'; };
-    const status = element('p', configured ? '同學首次用密碼登入後，需自行更換密碼。老師之後可以重設，不能查看私人密碼。' : '後端尚未啟用，尚不能變更密碼。'); status.setAttribute('role', 'status');
+    const status = element('p', configured ? '同學首次用密碼登入後，需自行更換密碼。老師之後可以重設，不能查看私人密碼。' : '後端尚未啟用，尚不能變更密碼。'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
     const verify = element('button', '重新驗證我的 Google 帳號', 'btn ghost'); verify.type = 'button'; verify.disabled = !configured;
-    verify.onclick = async () => { verify.disabled = true; try { await reauthenticateWithPopup(auth, new GoogleAuthProvider()); status.textContent = '已驗證，請設定臨時密碼。'; } catch { status.textContent = '驗證未完成，未變更密碼。'; } finally { verify.disabled = !configured; } };
+    verify.onclick = async () => { verify.disabled = true; try { await reauthenticateWithPopup(auth.currentUser, new GoogleAuthProvider()); status.textContent = '已驗證，請輸入至少 6 碼臨時密碼，再按「設定臨時密碼」。'; } catch { status.textContent = '驗證未完成，未變更密碼。'; } finally { verify.disabled = !configured; } };
     const save = element('button', '設定臨時密碼', 'btn primary'); save.type = 'submit'; save.disabled = !configured;
     const cancel = element('button', '關閉', 'btn ghost'); cancel.type = 'button';
     const close = () => { password.value = ''; dialog.close(); dialog.remove(); };
@@ -77,12 +77,12 @@ export function helperUi({ auth, toast }) {
     form.append(show, status, verify, save, cancel); dialog.append(form); document.body.append(dialog); dialog.showModal();
     form.onsubmit = async event => {
       event.preventDefault(); if (save.disabled) return;
-      save.disabled = true; cancel.disabled = true; verify.disabled = true;
+      save.disabled = true; cancel.disabled = true; verify.disabled = true; status.textContent = '正在設定臨時密碼，請稍候…';
       try {
         const current = await api('status', { email });
         await api(current.configured ? 'reset' : 'enable', { email, password: password.value });
-        password.value = ''; status.textContent = '臨時密碼已設定。原 Google 帳號保留，請將臨時密碼告知同學。'; save.hidden = true; show.hidden = true; verify.hidden = true;
-      } catch (error) { status.textContent = error.message; save.disabled = false; }
+        password.value = ''; password.disabled = true; status.textContent = '設定成功：臨時密碼已儲存。請關閉此視窗，再登出管理員，用這個小幫手帳號測試登入。'; toast('臨時密碼設定成功。'); save.hidden = true; show.hidden = true; verify.hidden = true;
+      } catch (error) { status.textContent = error.message; toast('未完成密碼設定：' + error.message); save.disabled = false; }
       finally { cancel.disabled = false; verify.disabled = !configured; }
     };
   }
@@ -94,7 +94,7 @@ export function helperUi({ auth, toast }) {
       if (state.resetRequired) {
         const dialog = document.createElement('dialog'); dialog.className = 'helper-password-dialog';
         const form = element('form'); form.append(element('h3', '請設定自己的新密碼'));
-        const first = field(form, '新密碼（至少 12 個字元）', 'password', 'new-password'); first.minLength = 12; first.maxLength = 128;
+        const first = field(form, '新密碼（至少 6 個字元）', 'password', 'new-password'); first.minLength = 6; first.maxLength = 128;
         const second = field(form, '再次輸入新密碼', 'password', 'new-password');
         const status = element('p'); status.setAttribute('role', 'status');
         const save = element('button', '儲存新密碼', 'btn primary'); save.type = 'submit';

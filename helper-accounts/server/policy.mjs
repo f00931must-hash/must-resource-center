@@ -22,7 +22,7 @@ export function teacherMayManage(identity, teacher, target, email) {
   memberStamp(target);
 }
 export function validPassword(value) {
-  if (typeof value !== 'string' || value.length < 12 || value.length > 128 || /[\u0000-\u001f\u007f]/.test(value)) reject(400, 'password_policy');
+  if (typeof value !== 'string' || value.length < 6 || value.length > 128 || /[\u0000-\u001f\u007f]/.test(value)) reject(400, 'password_policy');
   return value;
 }
 export function boundMember(binding, identity, member) {
