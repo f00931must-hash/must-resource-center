@@ -18,9 +18,9 @@
 
 新容器 `resource-helper-auth` 與既有 NAS agent 共用網路命名空間，僅監聽 `127.0.0.1:18081`，沒有 ports 映射；掛載公開程式唯讀、獨立 runtime volume 與獨立 private volume。它不掛載原 NAS 帳密 volume 或學生資料夾。首次啟動由官方 Node 映像安裝鎖定版本的正式依賴，後續相同依賴不重新下載。
 
-本階段 `HELPER_PASSWORD_ENABLED=false` 保持不變。若既有 agent 被重建或更換名稱，需要重新檢查共用網路，不可直接猜容器 IP。
+本階段 `HELPER_PASSWORD_ENABLED=false` 保持不變。若既有 agent 被重啟、重建或更換名稱，需要重新檢查共用網路，不可直接猜容器 IP。若帳號容器自己的 healthz 成功、但 agent 連到 127.0.0.1:18081 被拒絕，保持 agent 運作，再於帳號應用程式「編輯 → 重新建立」套用原 YAML，重新加入目前的網路命名空間。
 
-將更新版 `nas_catalog_reader.py` 覆蓋既有程式檔，再重啟 agent 和新帳號容器。只更新程式，不重跑 enroll、不變更既有 NAS 帳密綁定、不重建資料夾。此為全系統一次更新，不是每位老師／每個資料夾都要做。
+將更新版 `nas_catalog_reader.py` 覆蓋既有程式檔，再重啟 agent，並重新建立新帳號容器。只更新程式，不重跑 enroll、不變更既有 NAS 帳密綁定、不重建資料夾。此為全系統一次更新，不是每位老師／每個資料夾都要做。
 
 ## 2. 專用憑證
 
