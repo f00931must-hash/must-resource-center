@@ -6,7 +6,8 @@ const validEmail = value => typeof value === 'string' && /^[^\s@]+@[^\s@]+$/.tes
 const validId = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(value);
 const timestamp = value => typeof value?.toMillis === 'function' ? value.toMillis() : value;
 export function principal(identity, record) {
-  if (!identity?.uid || !validEmail(identity.email) || identity.emailVerified !== true ||
+  if (!identity?.uid || !validEmail(identity.email) ||
+      !(identity.emailVerified === true || (identity.passwordAuthorized === true && record?.role === 'assistant')) ||
       record?.email !== identity.email || record.enabled !== true || !roles.has(record.role)) return null;
   if (record.role === 'assistant' && !validEmail(record.ownerEmail)) return null;
   return Object.freeze({ uid: identity.uid, email: identity.email, role: record.role,
@@ -52,3 +53,4 @@ export function folderName(value) {
     throw new Error('資料夾名稱限 1–80 字，不可包含斜線或控制字元。');
   return name;
 }
+

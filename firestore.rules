@@ -5,7 +5,27 @@ service cloud.firestore {
     function email() { return request.auth.token.email; }
     function meExists() { return signedIn() && exists(/databases/$(database)/documents/portalUsers/$(email())); }
     function me() { return get(/databases/$(database)/documents/portalUsers/$(email())).data; }
-    function activeUser() { return meExists() && me().enabled == true; }
+    function acceptedIdentity() {
+      return request.auth.token.firebase.sign_in_provider == 'google.com'
+        || (request.auth.token.firebase.sign_in_provider == 'password'
+          && me().role == 'assistant'
+          && exists(/databases/$(database)/documents/helperPasswordBindings/$(email()))
+          && get(/databases/$(database)/documents/helperPasswordBindings/$(email())).data.enabled == true
+          && get(/databases/$(database)/documents/helperPasswordBindings/$(email())).data.resetRequired == false
+          && get(/databases/$(database)/documents/helperPasswordBindings/$(email())).data.uid == request.auth.uid
+          && get(/databases/$(database)/documents/helperPasswordBindings/$(email())).data.ownerEmail == me().ownerEmail
+          && get(/databases/$(database)/documents/helperPasswordBindings/$(email())).data.memberCreatedAt == me().get('createdAt', null)
+          && exists(/databases/$(database)/documents/portalUsers/$(me().ownerEmail))
+          && get(/databases/$(database)/documents/portalUsers/$(me().ownerEmail)).data.enabled == true
+          && get(/databases/$(database)/documents/portalUsers/$(me().ownerEmail)).data.role in ['teacher', 'admin']);
+    }
+    function activeUser() { return meExists() && me().enabled == true && acceptedIdentity(); }
+    function teacherActor() {
+      return signedIn()
+        && request.auth.token.firebase.sign_in_provider == 'google.com'
+        && meExists() && me().enabled == true
+        && me().role in ['teacher', 'admin'];
+    }
     function admin() { return activeUser() && me().role == 'admin'; }
     function rootAdmin() { return activeUser() && email() == 'master004400@gmail.com'; }
     function myGroupOwner() { return me().role == 'assistant' ? me().ownerEmail : email(); }
@@ -41,11 +61,13 @@ service cloud.firestore {
     }
     function ownsAssistant() {
       return activeUser()
+        && me().role in ['teacher', 'admin']
         && resource.data.role == 'assistant'
         && resource.data.ownerEmail == email();
     }
     function createsOwnAssistant() {
       return activeUser()
+        && me().role in ['teacher', 'admin']
         && request.resource.data.role == 'assistant'
         && request.resource.data.ownerEmail == email();
     }
@@ -58,14 +80,14 @@ service cloud.firestore {
 
     match /portalUsers/{userEmail} {
       allow read: if activeUser();
-      allow create: if rootAdmin()
+      allow create: if teacherActor() && (rootAdmin()
         || (admin() && !request.resource.data.keys().hasAny(['specialAccess','specialAccessUpdatedAt','specialAccessUpdatedBy','budgetRole','budgetRoleUpdatedAt']))
-        || createsOwnAssistant();
-      allow update: if rootAdmin()
+        || createsOwnAssistant());
+      allow update: if teacherActor() && (rootAdmin()
         || (admin() && !changesSpecialAccess() && !changesBudgetRole())
         || (budgetRoleManager() && changesOnlyBudgetRole())
-        || updatesOwnAssistant();
-      allow delete: if admin() || ownsAssistant();
+        || updatesOwnAssistant());
+      allow delete: if teacherActor() && (admin() || ownsAssistant());
     }
     match /systems/{systemId} {
       allow read: if activeUser();
@@ -83,3 +105,4 @@ service cloud.firestore {
     match /{document=**} { allow read, write: if false; }
   }
 }
+

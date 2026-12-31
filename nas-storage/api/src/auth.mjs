@@ -41,10 +41,12 @@ export function verifier(projectId, getKey = googleKey, clock = () => new Date()
           typeof payload.sub !== 'string' || !payload.sub || payload.sub.length > 128 ||
           !Number.isFinite(payload.iat) || payload.iat > seconds ||
           !Number.isFinite(payload.auth_time) || payload.auth_time > seconds ||
-          payload.auth_time < 0 || payload.email_verified !== true ||
+          payload.auth_time < 0 || typeof payload.email_verified !== 'boolean' ||
           typeof payload.email !== 'string' || !/^[^\s@/]+@[^\s@/]+$/.test(payload.email) ||
-          payload.firebase?.sign_in_provider !== 'google.com') fail(401, 'invalid_token');
-      return { uid: payload.sub, email: payload.email.toLowerCase(), emailVerified: true };
+          !['google.com', 'password'].includes(payload.firebase?.sign_in_provider) ||
+          (payload.firebase.sign_in_provider === 'google.com' && payload.email_verified !== true)) fail(401, 'invalid_token');
+      return { uid: payload.sub, email: payload.email.toLowerCase(), emailVerified: payload.email_verified,
+        ...(payload.firebase.sign_in_provider === 'password' ? { provider: 'password' } : {}) };
     } catch (error) {
       if (error.status === 503) throw error;
       if (error.status === 401 || (error instanceof errors.JOSEError && !(error instanceof errors.JOSENotSupported)))
@@ -59,3 +61,4 @@ export function bearer(request) {
   if (!match) fail(401, 'sign_in_required');
   return match[1];
 }
+
