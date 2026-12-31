@@ -8,11 +8,14 @@ export async function prepareHelperSession({ auth, system, signInWithCustomToken
   frame.hidden = true; frame.title = '資源教室登入銜接'; frame.referrerPolicy = 'same-origin';
   let readyResolve, sessionId = null, ownUid = null, portalUid = null, mode = 'unknown', initializing = true, stopped = false, renewal;
   const ready = new Promise(resolve => { readyResolve = resolve; });
-  const report = () => {
+  let stage = 'bridge';
+  const report = (error = {}) => {
     if (document.getElementById('mustHelperLoginNotice')) return;
     const box = document.createElement('div'); box.id = 'mustHelperLoginNotice'; box.setAttribute('role', 'status');
     box.style.cssText = 'position:fixed;bottom:16px;left:16px;right:16px;z-index:10000;padding:14px 18px;background:#fff7df;border:1px solid #d9c58c;border-radius:12px;color:#384d45;font:15px system-ui;';
-    box.append(document.createTextNode('小幫手登入未完成，請回入口重試或確認老師已同步此系統權限。 '));
+    const code = error.code || error.message || 'session_changed';
+    const safeCode = /^[a-zA-Z0-9_/-]{1,80}$/.test(code) ? code : 'helper_unavailable';
+    box.append(document.createTextNode('小幫手登入未完成（' + stage + '：' + safeCode + '）。請將此代碼提供給管理員確認。 '));
     const link = document.createElement('a'); link.href = RETURN; link.textContent = '回入口網站'; box.append(link); document.body.append(box);
   };
   function request(operation, extra = {}) {
@@ -47,8 +50,10 @@ export async function prepareHelperSession({ auth, system, signInWithCustomToken
     if (mode === 'helper') {
       // Never let a teacher's old child-project session survive a helper login.
       if (auth.currentUser) await signOut(auth);
+      stage = 'exchange';
       const response = await request('exchange');
       if (typeof response.customToken !== 'string' || !response.uid || !response.sessionId || response.projectId !== auth.app.options.projectId) throw new Error('invalid_bridge_reply');
+      stage = 'sign-in';
       await setPersistence(auth, browserLocalPersistence);
       const result = await signInWithCustomToken(auth, response.customToken);
       if (result.user.uid !== response.uid) { await signOut(auth); throw new Error('identity_mismatch'); }
@@ -58,9 +63,9 @@ export async function prepareHelperSession({ auth, system, signInWithCustomToken
         void request('renew', { sessionId }).catch(async error => { if (!['helper_unavailable', 'nas_not_connected', 'nas_timeout', 'bridge_timeout'].includes(error.code || error.message)) { await disconnect(); report(); } });
       }, 180000);
     } else if (await currentCustom()) await disconnect();
-  } catch {
+  } catch (error) {
     // Legacy Google users keep their original path if the optional bridge is offline.
-    if (mode === 'helper' || await currentCustom()) { await disconnect(); report(); }
+    if (mode === 'helper' || await currentCustom()) { await disconnect(); report(error); }
   } finally { initializing = false; }
   return {
     async logout() {
