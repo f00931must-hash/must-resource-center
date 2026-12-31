@@ -38,7 +38,7 @@ onAuthStateChanged(auth, async user => {
       const verify = document.createElement('button'); verify.type = 'button'; verify.className = 'btn ghost'; verify.textContent = '重新驗證管理員 Google';
       const submit = document.createElement('button'); submit.type = 'button'; submit.className = 'btn primary'; submit.textContent = '加密設定到 NAS';
       const result = document.createElement('p'); result.setAttribute('role', 'status');
-      verify.onclick = async () => { try { await reauthenticateWithPopup(auth, new GoogleAuthProvider()); result.textContent = '已重新驗證，請選擇憑證檔。'; } catch { result.textContent = '驗證未完成，尚未設定。'; } };
+      verify.onclick = async () => { try { await reauthenticateWithPopup(auth.currentUser, new GoogleAuthProvider()); result.textContent = '已重新驗證，請選擇憑證檔。'; } catch (error) { result.textContent = '驗證未完成，尚未設定（' + (error.code || 'verification_failed') + '）。'; } };
       submit.onclick = async () => { submit.disabled = true; try { const state = await ui.configureBackend(file.files?.[0]); result.textContent = state.configured ? 'NAS 憑證已設定，密碼登入仍維持關閉。' : '尚未完成設定。'; } catch (error) { result.textContent = error.message; } finally { file.value = ''; submit.disabled = false; } };
       section.append(heading, description, file, verify, submit, result); $('accountPage').append(section);
     }
