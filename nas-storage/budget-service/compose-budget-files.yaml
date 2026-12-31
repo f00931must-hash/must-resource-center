@@ -1,0 +1,41 @@
+version: "3.8"
+services:
+  budget-files:
+    image: node:24-bookworm-slim
+    container_name: resource-budget-files
+    restart: unless-stopped
+    network_mode: "container:resource-nas-agent-auto"
+    command: ["node", "/source/budget-bootstrap.mjs"]
+    environment:
+      NODE_ENV: production
+      BUDGET_ATTACHMENTS_ENABLED: "true"
+      BUDGET_MIGRATION_REPORT: "organized-mapping-1e995513-b6e0-4ac6-bde2-e75e9aa4f004.json"
+    volumes:
+      - type: bind
+        source: /share/資源教室NAS底加/系統附件存放區/budget-files-service
+        target: /source
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /share/資源教室NAS底加/系統附件存放區/經費系統附件
+        target: /budget-attachments
+        bind:
+          create_host_path: false
+      - budget-files-runtime:/runtime
+      - budget-files-private:/private
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # Required only to access the mounted NAS files and preserve their NAS owner/mode.
+    cap_add:
+      - DAC_OVERRIDE
+      - CHOWN
+      - FOWNER
+volumes:
+  budget-files-runtime:
+  budget-files-private:

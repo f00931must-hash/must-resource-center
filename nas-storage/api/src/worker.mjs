@@ -14,7 +14,7 @@ async function body(request) {
   const reader = request.body?.getReader(); if (!reader) fail(400, 'invalid_request');
   let length = 0; const chunks = [];
   while (true) { const { done, value } = await reader.read(); if (done) break;
-    length += value.length; if (length > (new URL(request.url).pathname.startsWith('/helper/') ? 32768 : new URL(request.url).pathname === '/v1/nas-upload-chunk' ? 196608 : new URL(request.url).pathname === '/v1/nas-enroll' ? 16384 : 4096)) { await reader.cancel(); fail(413, 'request_too_large'); } chunks.push(value); }
+    length += value.length; if (length > (new URL(request.url).pathname.startsWith('/budget-files/') ? 196608 : new URL(request.url).pathname.startsWith('/helper/') ? 32768 : new URL(request.url).pathname === '/v1/nas-upload-chunk' ? 196608 : new URL(request.url).pathname === '/v1/nas-enroll' ? 16384 : 4096)) { await reader.cancel(); fail(413, 'request_too_large'); } chunks.push(value); }
   const bytes = new Uint8Array(length); let offset = 0;
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
   try { const data = JSON.parse(new TextDecoder().decode(bytes));
@@ -81,7 +81,8 @@ export default {
       return env.CATALOG.get(env.CATALOG.idFromName('reader')).fetch(request);
     }
     const helperPath = url.pathname.startsWith('/helper/v1/');
-    if (!url.pathname.startsWith('/v1/') && !helperPath) {
+    const budgetPath = url.pathname.startsWith('/budget-files/');
+    if (!url.pathname.startsWith('/v1/') && !helperPath && !budgetPath) {
       if (request.method !== 'GET' && request.method !== 'HEAD') return json({ error: 'method_not_allowed' }, 405);
       if (url.pathname === '/') return Response.redirect(url.origin + '/nas-storage/login-test.html', 302);
       if (!env.ASSETS) return json({ error: 'not_found' }, 404);
@@ -103,6 +104,24 @@ export default {
         response = new Response(null, { status: 204, headers: {
           'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
           'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Max-Age': '600' } });
+      } else if (budgetPath) {
+        const token=bearer(request),identity=await verifier('must-resource-budget-system')(token);
+        const rpc=async(op,payload)=>{
+          const input=helperInput({path:'/v1/budget-file-'+op,token,body:payload});
+          const result=await env.CATALOG.get(env.CATALOG.idFromName('reader')).fetch('https://catalog.internal/helper',{method:'POST',body:JSON.stringify({email:identity.email,...input})});
+          const data=await result.json();if(!result.ok||data.ok!==true)fail(result.status||503,data.error||'budget_nas_unavailable');return data;
+        };
+        if(url.pathname==='/budget-files/file'&&request.method==='GET'){
+          const assetId=url.searchParams.get('asset');if([...url.searchParams.keys()].some(k=>k!=='asset')||!(/^[a-f0-9-]{36}$/).test(assetId||''))fail(400,'invalid_request');
+          const first=await rpc('read',{assetId,offset:0});
+          const stream=new ReadableStream({async start(controller){try{let current=first;while(true){const bytes=Uint8Array.from(atob(current.data),c=>c.charCodeAt(0));controller.enqueue(bytes);if(current.eof)break;current=await rpc('read',{assetId,offset:current.offset+bytes.length});}controller.close();}catch(e){controller.error(e);}}});
+          response=new Response(stream,{headers:{'Content-Type':first.type,'Content-Length':String(first.size),'Content-Disposition':`attachment; filename*=UTF-8''${encodeURIComponent(first.name)}`}});
+        }else{
+          if(request.method!=='POST'||url.search)fail(400,'invalid_request');
+          const op=/^\/budget-files\/v1\/([a-z]+)$/.exec(url.pathname)?.[1];
+          if(!['status','read','start','chunk','finish','abort','commit'].includes(op))fail(404,'not_found');
+          response=json(await rpc(op,await body(request)));
+        }
       } else if (helperPath) {
         if (request.method !== 'POST' || url.search) fail(400, 'invalid_helper_request');
         const token = bearer(request), identity = await verifier(env.FIREBASE_PROJECT_ID)(token);

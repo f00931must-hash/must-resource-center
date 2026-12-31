@@ -713,20 +713,54 @@ class PortalReader(CatalogReader):
             self.scope = None
 
 
+def helper_proxy(request):
+    """Fixed loopback sidecar only; never accept arbitrary URLs or log credentials."""
+    import urllib.request
+    import urllib.error
+    allowed = {"/healthz", "/v1/setup-key", "/v1/setup-credentials", "/v1/enable", "/v1/reset", "/v1/status", "/v1/session", "/v1/change-password", "/v1/exchange", "/v1/renew", "/v1/end-session"}
+    allowed.update("/v1/budget-file-" + op for op in ("status", "read", "start", "chunk", "finish", "abort", "commit"))
+    path, token, body = request.get("path"), request.get("token"), request.get("body")
+    limit = 196608 if isinstance(path, str) and path.startswith("/v1/budget-file-") else 32768
+    if path not in allowed or not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,8192}", token) or not isinstance(body, dict):
+        return {"helperStatus": 400, "helperBody": {"ok": False, "error": "invalid_helper_request"}}
+    encoded = json.dumps(body).encode("utf-8")
+    if len(encoded) > limit:
+        return {"helperStatus": 413, "helperBody": {"ok": False, "error": "request_too_large"}}
+    port = 18082 if path.startswith("/v1/budget-file-") else 18081
+    query = urllib.request.Request("http://127.0.0.1:" + str(port) + path, data=None if path == "/healthz" else encoded,
+        method="GET" if path == "/healthz" else "POST", headers={"Authorization": "Bearer " + token,
+        "Origin": "https://f00931must-hash.github.io", "Content-Type": "application/json"})
+    try:
+        try:
+            response = urllib.request.urlopen(query, timeout=16)
+        except urllib.error.HTTPError as error:
+            response = error
+        with response:
+            payload = response.read(limit + 1)
+            if len(payload) > limit:
+                raise ValueError("oversized")
+            result = json.loads(payload)
+            if not isinstance(result, dict):
+                raise ValueError("invalid")
+            return {"helperStatus": response.status, "helperBody": result}
+    except Exception:
+        return {"helperStatus": 503, "helperBody": {"ok": False, "error": "helper_service_unavailable"}}
+
+
 async def serve(config_path):
     delay = 2
     while True:
         try:
             config = load_config(config_path)
             reader = PortalReader(config, config_path)
-            async with connect(BRIDGE, additional_headers={"Authorization": "Bearer " + config["token"], "X-Nas-Catalog-Protocol": "4"},
+            async with connect(BRIDGE, additional_headers={"Authorization": "Bearer " + config["token"], "X-Nas-Catalog-Protocol": "4", "X-Nas-Helper-Protocol": "1"},
                                max_size=196608, ping_interval=20, ping_timeout=20, open_timeout=10) as socket:
                 print("NAS portal controls connected (protocol 4).", flush=True)
                 delay = 2
                 async for raw in socket:
                     try:
                         request = json.loads(raw)
-                        allowed = {"list_roots": set(), "list_entries": {"folderId", "offset", "version"},
+                        allowed = {"helper_request": {"path", "token", "body"}, "list_roots": set(), "list_entries": {"folderId", "offset", "version"},
                                    "read_chunk": {"fileId", "offset", "revision"}, "enrollment_key": set(),
                                    "enroll_web": {"challenge", "wrappedKey", "iv", "ciphertext", "replace"},
                                    "create_folder": {"folderId", "name", "nativeId"}, "bind_folder": {"folderId", "name", "nativeId"},
@@ -745,7 +779,7 @@ async def serve(config_path):
                             await socket.close(1008, "Unsupported catalogue request")
                             break
                         try:
-                            result = await asyncio.to_thread(reader.execute, request)
+                            result = await asyncio.to_thread(helper_proxy if request["op"] == "helper_request" else reader.execute, request)
                             reply = {"id": request["id"], **result}
                         except CatalogError as error:
                             reply = {"id": request["id"], "error": str(error)}
