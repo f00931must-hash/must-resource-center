@@ -9,6 +9,7 @@ import { reject, emailOf } from './policy.mjs';
 
 const ROOT = 'master004400@gmail.com', ORIGIN = 'https://f00931must-hash.github.io';
 const PRIVATE = '/private', FILE = PRIVATE + '/helper-credential.json';
+const BUILD = '20261231-diagnostic2';
 const enabled = process.env.HELPER_PASSWORD_ENABLED === 'true';
 if (process.env.FIREBASE_AUTH_EMULATOR_HOST || process.env.FIRESTORE_EMULATOR_HOST) throw new Error('Production NAS service cannot use emulators');
 const publicApp = initializeApp({ projectId: PORTAL_PROJECT,
@@ -97,17 +98,27 @@ async function setup(operation, identity, body) {
 const routes = new Map([['enable', 'enable'], ['reset', 'reset'], ['status', 'status'], ['session', 'session'], ['change-password', 'changePassword'], ['exchange', 'exchange'], ['renew', 'renew'], ['end-session', 'end-session']]);
 const server = http.createServer(async (request, response) => {
   const send = (status, body) => { response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }); response.end(JSON.stringify(body)); };
+  let stage = 'request';
   try {
-    if (request.method === 'GET' && request.url === '/healthz') return send(200, { ok: true, configured: Boolean(runtime), enabled, service: 'must-helper-nas' });
+    if (request.method === 'GET' && request.url === '/healthz') return send(200, { ok: true, configured: Boolean(runtime), enabled, service: 'must-helper-nas', build: BUILD });
     if (request.headers.origin !== ORIGIN) reject(403, 'origin_denied');
     if (request.method !== 'POST') reject(405, 'method_not_allowed');
     const operation = /^\/v1\/([a-z-]+)$/.exec(request.url || '')?.[1], isSetup = ['setup-key', 'setup-credentials'].includes(operation);
     if (!isSetup && !routes.has(operation)) reject(404, 'not_found');
     if (!isSetup && !enabled) reject(503, 'helper_password_not_enabled');
+    stage = 'identity';
     const identity = await identityFor(request, isSetup), body = await readBody(request);
+    stage = operation;
     const result = isSetup ? await setup(operation, identity, body) : await runtime.invoke(routes.get(operation), identity, body);
     send(200, result);
-  } catch (error) { send(error.status || 503, { ok: false, error: error.status && error.code ? error.code : 'helper_service_unavailable' }); }
+  } catch (error) {
+    const rawCode = String(error.code ?? error.errorInfo?.code ?? 'unknown');
+    const code = /^[A-Za-z0-9_/-]{1,80}$/.test(rawCode) ? rawCode : 'unknown';
+    // Never record request bodies, passwords, tokens, credential contents or error messages.
+    const frames = String(error.stack || '').split('\n').slice(1, 5).filter(line => /^\s+at [A-Za-z0-9_.$ /():-]+$/.test(line));
+    console.error(JSON.stringify({ event: 'helper_request_failed', build: BUILD, stage, code, frames }));
+    send(error.status || 503, { ok: false, error: error.status && error.code ? error.code : 'helper_service_unavailable' });
+  }
 });
 server.requestTimeout = 15000; server.headersTimeout = 10000;
-server.listen(18081, '127.0.0.1');
+server.listen(18081, '127.0.0.1', () => console.log(JSON.stringify({ event: 'helper_ready', build: BUILD, configured: Boolean(runtime), enabled })));
