@@ -1,0 +1,8 @@
+{
+  "name": "must-helper-accounts",
+  "private": true,
+  "type": "module",
+  "engines": { "node": "22" },
+  "scripts": { "start": "node server.mjs", "test": "node --test test/*.test.mjs" },
+  "dependencies": { "firebase-admin": "^13.0.0" }
+}

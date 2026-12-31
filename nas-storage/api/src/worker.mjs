@@ -20,7 +20,7 @@ async function body(request) {
     if (!data || Array.isArray(data) || typeof data !== 'object') fail(400, 'invalid_request'); return data;
   } catch { fail(400, 'invalid_request'); }
 }
-export function service({ verify, portal, workspaces, catalog = async () => fail(503, 'nas_not_configured') }) {
+export function service({ verify, portal, workspaces, passwordSession = async () => fail(403, 'portal_access_denied'), catalog = async () => fail(503, 'nas_not_configured') }) {
   return async request => {
     const url = new URL(request.url);
     if (url.search) fail(400, 'query_not_supported');
@@ -28,7 +28,14 @@ export function service({ verify, portal, workspaces, catalog = async () => fail
     const methods = ['/v1/session', '/v1/nas-folders'].includes(url.pathname) ? ['GET'] : ['/v1/nas-entries', '/v1/nas-file-chunk', '/v1/nas-enrollment-key', '/v1/nas-enroll', '/v1/managed-open', '/v1/nas-upload-start', '/v1/nas-upload-chunk', '/v1/nas-upload-finish', '/v1/nas-upload-abort'].includes(url.pathname) ? ['POST'] : ['/v1/folders', '/v1/managed-folders'].includes(url.pathname) ? ['GET', 'POST'] : ['PUT', 'DELETE'];
     if (!methods.includes(request.method)) fail(405, 'method_not_allowed');
     const token = bearer(request), identity = await verify(token);
-    const record = await portal.user(identity.email, token), actor = principal(identity, record);
+    const record = await portal.user(identity.email, token);
+    if (identity.provider === 'password') {
+      if (record?.role !== 'assistant') fail(403, 'portal_access_denied');
+      const state = await passwordSession(token);
+      if (state.email !== identity.email || state.ownerEmail !== record.ownerEmail || state.resetRequired !== false) fail(403, 'portal_access_denied');
+      identity.passwordAuthorized = true;
+    }
+    const actor = principal(identity, record);
     if (!actor) fail(403, 'portal_access_denied');
     const controlled = await controlsService({ request, actor, token, portal, catalog, workspaces, body });
     if (controlled) return controlled;
@@ -95,6 +102,15 @@ export default {
           'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
           'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Max-Age': '600' } });
       } else response = await service({ verify: verifier(env.FIREBASE_PROJECT_ID), portal: portalReader(env.FIREBASE_PROJECT_ID),
+        passwordSession: async token => {
+          if (!/^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.run\.app$/.test(env.HELPER_ACCOUNT_API || '')) fail(403, 'portal_access_denied');
+          const result = await fetch(env.HELPER_ACCOUNT_API + '/v1/session', {
+            method: 'POST', headers: { Authorization: 'Bearer ' + token, Origin: env.ALLOWED_ORIGIN, 'Content-Type': 'application/json' },
+            body: '{}', redirect: 'manual', signal: AbortSignal.timeout(8000)
+          });
+          if (!result.ok) fail(403, 'portal_access_denied');
+          const state = await result.json(); if (state.ok !== true) fail(403, 'portal_access_denied'); return state;
+        },
         catalog: async (actor, input) => {
           if (!/^[a-f0-9]{64}$/.test(env.CATALOG_TOKEN || '')) fail(503, 'nas_not_configured');
           const result = await env.CATALOG.get(env.CATALOG.idFromName('reader')).fetch('https://catalog.internal/list', {
@@ -121,3 +137,4 @@ export class NasWorkspace {
     catch (error) { return failure(error); }
   }
 }
+

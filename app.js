@@ -1,3 +1,4 @@
+import {helperUi} from "./helper-accounts/client.mjs?v=20261231-draft1";
 import {renderHomeCards} from "./portal-home-cards.mjs?v=20261230-nas";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js";
@@ -22,6 +23,7 @@ const creditCheckerAuth=getAuth(creditCheckerApp), creditCheckerDb=getFirestore(
 creditCheckerProvider.setCustomParameters({prompt:"select_account"});
 provider.setCustomParameters({prompt:"select_account"});
 let currentUser=null,profile=null,systems=[],users=[],resourceFiles=[];
+const helperLogin=helperUi({auth,toast});
 const RESOURCE_API="https://must-free-upload-service.f00931-must.workers.dev";
 const $=id=>document.getElementById(id); const esc=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#039;"}[c]));
 const defaultSystems=[
@@ -38,7 +40,7 @@ function bind(){[$("loginBtn"),$("loginBtnLarge")].forEach(b=>b.onclick=login);$
 async function login(){try{await auth.authStateReady();if(!auth.currentUser)await signInWithPopup(auth,provider)}catch(e){toast("登入失敗："+friendly(e))}} async function logout(){await signOut(auth)}
 function friendly(e){if(e?.code==="auth/popup-closed-by-user")return "登入視窗已關閉";return e?.message||"請稍後再試"}
 
-onAuthStateChanged(auth,async user=>{currentUser=user;try{if(!user){profile=null;showLoggedOut();return}const email=user.email.toLowerCase();const snap=await getDoc(doc(db,"portalUsers",email));if(!snap.exists()||snap.data().enabled===false){showDenied(email);return}profile={id:email,...snap.data()};await Promise.all([loadSystems(),loadUsers()]);showLoggedIn();await updateDoc(doc(db,"portalUsers",email),{lastLoginAt:serverTimestamp()}).catch(()=>{});}catch(e){showDenied(user?.email||"",`讀取權限失敗：${friendly(e)}`)}finally{$("loadingScreen").classList.add("hidden")}});
+onAuthStateChanged(auth,async user=>{currentUser=user;try{if(!user){profile=null;showLoggedOut();return}await helperLogin.validatePasswordLogin(user);const email=user.email.toLowerCase();const snap=await getDoc(doc(db,"portalUsers",email));if(!snap.exists()||snap.data().enabled===false){showDenied(email);return}profile={id:email,...snap.data()};await Promise.all([loadSystems(),loadUsers()]);showLoggedIn();await updateDoc(doc(db,"portalUsers",email),{lastLoginAt:serverTimestamp()}).catch(()=>{});}catch(e){showDenied(user?.email||"",`讀取權限失敗：${friendly(e)}`)}finally{$("loadingScreen").classList.add("hidden")}});
 function showLoggedOut(){$("loginPage").classList.remove("hidden");$("deniedPage").classList.add("hidden");document.querySelectorAll(".page").forEach(x=>x.classList.add("hidden"));$("mainNav").classList.add("hidden");$("loginBtn").classList.remove("hidden");$("logoutBtn").classList.add("hidden");$("userChip").classList.add("hidden")}
 function showDenied(email,msg){showLoggedOut();$("loginPage").classList.add("hidden");$("deniedPage").classList.remove("hidden");$("deniedMessage").textContent=msg||`帳號 ${email} 尚未加入或已停用，請洽管理者協助。`;$("loginBtn").classList.add("hidden");$("logoutBtn").classList.remove("hidden")}
 function showLoggedIn(){$("loginPage").classList.add("hidden");$("deniedPage").classList.add("hidden");$("mainNav").classList.remove("hidden");$("loginBtn").classList.add("hidden");$("logoutBtn").classList.remove("hidden");$("userChip").classList.remove("hidden");const name=profile.displayName||currentUser.displayName||profile.email;$("userName").textContent=name;$("userRole").textContent=profile.role==="admin"?"系統管理員":profile.role==="assistant"?"協作者":"個管老師";$("userAvatar").textContent=name.slice(0,1);$("welcomeTitle").textContent=`${name}${profile.role==="assistant"?"協作者":"老師"}，您好！`;$("adminNavBtn").classList.toggle("hidden",profile.role!=="admin");$("manualNavBtn").classList.toggle("hidden",profile.role!=="admin");$("resourcesNavBtn").classList.toggle("hidden",profile.role!=="admin");$("assistantNavBtn").classList.toggle("hidden",profile.role==="assistant");renderSystems();renderAdmin();renderAssistants();showPage("home")}
@@ -137,7 +139,8 @@ function myAllowedSystemIds(){
 function renderAssistants(){
   if(!profile)return; const owner=currentEmail(); const mine=users.filter(u=>u.role==="assistant"&&normalizedEmail(u.ownerEmail)===owner);
   const box=$("assistantsList"); if(!box)return;
-  box.innerHTML=mine.length?mine.map(u=>{const allowed=systems.filter(s=>hasPermission(u,s.id)).map(s=>s.name);return `<div class="admin-row"><div><h4>${esc(u.displayName||u.id)} 協作者</h4><p>${esc(u.email||u.id)}｜${u.enabled===false?"已停用":"使用中"}</p><div class="row-tags">${allowed.map(x=>`<span class="tag">${esc(x)}</span>`).join("")||'<span class="tag off">未設定系統</span>'}</div></div><div class="row-actions"><button class="mini-btn" data-edit-assistant="${esc(u.id)}">編輯</button><button class="mini-btn danger-mini" data-delete-assistant="${esc(u.id)}">刪除</button></div></div>`}).join(""):'<div class="empty-state">目前尚未新增小幫手。</div>';
+  box.innerHTML=mine.length?mine.map(u=>{const allowed=systems.filter(s=>hasPermission(u,s.id)).map(s=>s.name);return `<div class="admin-row"><div><h4>${esc(u.displayName||u.id)} 協作者</h4><p>${esc(u.email||u.id)}｜${u.enabled===false?"已停用":"使用中"}</p><div class="row-tags">${allowed.map(x=>`<span class="tag">${esc(x)}</span>`).join("")||'<span class="tag off">未設定系統</span>'}</div></div><div class="row-actions"><button class="mini-btn" data-password-assistant="${esc(u.id)}">登入帳號／重設密碼</button><button class="mini-btn" data-edit-assistant="${esc(u.id)}">編輯</button><button class="mini-btn danger-mini" data-delete-assistant="${esc(u.id)}">刪除</button></div></div>`}).join(""):'<div class="empty-state">目前尚未新增小幫手。</div>';
+  document.querySelectorAll("[data-password-assistant]").forEach(b=>b.onclick=()=>helperLogin.passwordDialog(b.dataset.passwordAssistant));
   document.querySelectorAll("[data-edit-assistant]").forEach(b=>b.onclick=()=>openAssistantModal(users.find(x=>x.id===b.dataset.editAssistant)));document.querySelectorAll("[data-delete-assistant]").forEach(b=>b.onclick=()=>removeAssistant(users.find(x=>x.id===b.dataset.deleteAssistant)));
 }
 function openAssistantModal(u=null){
@@ -216,5 +219,7 @@ async function deleteResource(path){const f=resourceFiles.find(x=>x.path===path)
 
 function closeModal(){$("modal").classList.add("hidden");$("modalForm").innerHTML=""}function toast(msg){$("toast").textContent=msg;$("toast").classList.remove("hidden");clearTimeout(window.__toast);window.__toast=setTimeout(()=>$("toast").classList.add("hidden"),3000)}
 bind();
+helperLogin.loginPanel();
+
 
 

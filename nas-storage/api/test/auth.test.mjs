@@ -19,7 +19,7 @@ test('rejects wrong project, issuer, expired token, future times and missing cla
   for (const change of [{ aud: 'other-project' }, { aud: [projectId] }, { iss: 'https://example.invalid' },
     { exp: seconds - 1 }, { iat: seconds + 1 }, { auth_time: seconds + 1 }, { sub: '' },
     { email_verified: false }, { email: 'path/@example.invalid' }, { auth_time: undefined },
-    { firebase: { sign_in_provider: 'password' } }]) {
+    { firebase: { sign_in_provider: 'anonymous' } }]) {
     await assert.rejects(() => token(change).then(verify), { status: 401 });
   }
 });
@@ -37,4 +37,8 @@ test('credentials must be in bearer header, never a URL parameter', () => {
 test('key-service and runtime failures are not reported as expired user credentials', async () => {
   const unavailable = verifier(projectId, async () => { throw new TypeError('transport unavailable'); }, () => now);
   await assert.rejects(() => token().then(unavailable), { status: 503, code: 'identity_service_unavailable' });
+});
+
+test('password token identifies provider but does not grant NAS authorization by itself', async () => {
+  assert.deepEqual(await verify(await token({ email_verified: false, firebase: { sign_in_provider: 'password' } })), { uid: 'teacher-uid', email: 'teacher@example.invalid', emailVerified: false, provider: 'password' });
 });
