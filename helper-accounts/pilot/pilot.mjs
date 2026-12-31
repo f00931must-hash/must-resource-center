@@ -1,5 +1,5 @@
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js';
-import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js';
+import { getAuth, GoogleAuthProvider, signInWithPopup, reauthenticateWithPopup, signOut, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js';
 import { getFirestore, doc, getDoc, getDocs, collection, query, where } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js';
 import { firebaseConfig } from '../../firebase-config.js';
 import { helperUi } from '../client.mjs?v=20261231-pilot1';
@@ -14,7 +14,7 @@ $('googleLogin').onclick = async () => { try { await signInWithPopup(auth, new G
 $('logout').onclick = () => signOut(auth);
 onAuthStateChanged(auth, async user => {
   const epoch = ++generation;
-  $('accountList').replaceChildren(); $('teacherPanel').classList.add('hidden'); $('helperPanel').classList.add('hidden');
+  $('accountList').replaceChildren(); document.getElementById('nasCredentialSetup')?.remove(); $('teacherPanel').classList.add('hidden'); $('helperPanel').classList.add('hidden');
   $('accountPage').classList.add('hidden'); $('loginPage').classList.toggle('hidden', Boolean(user));
   if (!user) return;
   try {
@@ -30,6 +30,18 @@ onAuthStateChanged(auth, async user => {
     $('accountPage').classList.remove('hidden'); $('accountName').textContent = member.displayName || email; $('accountEmail').textContent = email;
     $('status').textContent = member.role === 'assistant' ? '已登入原小幫手身分；本頁不會搬移或重建任何資料。' : '老師 Google 登入正常；可查看自己名下的小幫手帳號。';
     if (member.role === 'assistant') { $('helperPanel').classList.remove('hidden'); return; }
+    if (email === 'master004400@gmail.com' && member.role === 'admin' && token.signInProvider === 'google.com') {
+      const section = document.createElement('section'); section.id = 'nasCredentialSetup'; section.className = 'card';
+      const heading = document.createElement('h3'); heading.textContent = 'NAS 帳號服務的一次性設定';
+      const description = document.createElement('p'); description.textContent = '憑證會在瀏覽器加密後傳到 NAS 私有儲存區，不會上傳到 GitHub 或聊天。此步驟不啟用密碼登入，也不修改既有同學資料。';
+      const file = document.createElement('input'); file.type = 'file'; file.accept = '.json,application/json'; file.setAttribute('aria-label', '選擇專用服務帳戶 JSON 憑證');
+      const verify = document.createElement('button'); verify.type = 'button'; verify.className = 'btn ghost'; verify.textContent = '重新驗證管理員 Google';
+      const submit = document.createElement('button'); submit.type = 'button'; submit.className = 'btn primary'; submit.textContent = '加密設定到 NAS';
+      const result = document.createElement('p'); result.setAttribute('role', 'status');
+      verify.onclick = async () => { try { await reauthenticateWithPopup(auth, new GoogleAuthProvider()); result.textContent = '已重新驗證，請選擇憑證檔。'; } catch { result.textContent = '驗證未完成，尚未設定。'; } };
+      submit.onclick = async () => { submit.disabled = true; try { const state = await ui.configureBackend(file.files?.[0]); result.textContent = state.configured ? 'NAS 憑證已設定，密碼登入仍維持關閉。' : '尚未完成設定。'; } catch (error) { result.textContent = error.message; } finally { file.value = ''; submit.disabled = false; } };
+      section.append(heading, description, file, verify, submit, result); $('accountPage').append(section);
+    }
     const result = await getDocs(query(collection(db, 'portalUsers'), where('ownerEmail', '==', email)));
     if (generation !== epoch) return;
     $('teacherPanel').classList.remove('hidden');
