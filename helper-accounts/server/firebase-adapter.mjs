@@ -51,8 +51,8 @@ export function firebaseRuntime({ credential, projectOverrides = {}, namespace =
       const childDb = database(system.projectId);
       const get = async path => (await childDb.doc(path).get()).data() || null;
       if (system.mode === 'credit') return { member: await get('authorizedUsers/' + email) };
-      if (system.mode === 'service') return { access: await get('settings/serviceAccess'), member: await get('serviceAssistants/' + email) };
-      if (system.mode === 'documents') return { access: await get('settings/adminAccess'), member: await get('administrativeAssistants/' + email) };
+      if (system.mode === 'service') { const [access, member] = await Promise.all([get('settings/serviceAccess'), get('serviceAssistants/' + email)]); return { access, member }; }
+      if (system.mode === 'documents') { const [access, member] = await Promise.all([get('settings/adminAccess'), get('administrativeAssistants/' + email)]); return { access, member }; }
       return { access: await get('settings/admins') };
     },
     find: (system, email) => find(getAuth(application(system.projectId)), email),

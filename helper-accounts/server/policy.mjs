@@ -69,9 +69,8 @@ export function commands({ store, auth }) {
       return { ok: true, email, configured: Boolean(account && boundMember(binding, { uid: account.uid, email }, target)) };
     },
     async session(identity) {
-      const member = await store.member(identity.email);
+      const [member, binding] = await Promise.all([store.member(identity.email), store.binding(identity.email)]);
       const owner = member?.ownerEmail ? await store.member(member.ownerEmail) : null;
-      const binding = await store.binding(identity.email);
       const age = identity.now - (identity.originAuthTime ?? identity.authTime);
       if (!Number.isFinite(age) || age < 0 || age > 4 * 60 * 60 ||
           !(['password', 'google.com'].includes(identity.provider) || identity.provider === 'custom' && identity.helperBridge === true) ||

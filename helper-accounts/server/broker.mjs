@@ -7,7 +7,7 @@ export function broker({ accounts, store, targets, clock = Date.now }) {
   async function authorize(identity, key) {
     const state = await accounts.session(identity), system = Object.hasOwn(SYSTEMS, key || '') ? SYSTEMS[key] : null;
     if (!system || state.resetRequired) reject(403, 'system_not_authorized');
-    const member = await store.member(identity.email), owner = await store.member(state.ownerEmail), binding = await store.binding(identity.email);
+    const [member, owner, binding] = await Promise.all([store.member(identity.email), store.member(state.ownerEmail), store.binding(identity.email)]);
     if (!boundMember(binding, identity, member) || !permission(member, system) || !permission(owner, system)) reject(403, 'system_not_authorized');
     const documents = await targets.documents(system, identity.email);
     const local = targetHelper(system, identity.email, state.ownerEmail, documents);
@@ -37,8 +37,7 @@ export function broker({ accounts, store, targets, clock = Date.now }) {
     async renew(identity, input) {
       if (!input || Object.keys(input).some(key => !['system', 'sessionId'].includes(key)) || !idOK(input.sessionId)) reject(400, 'invalid_request');
       const { system, binding, ownerEmail, local } = await authorize(identity, input.system);
-      const record = await targets.session(system, input.sessionId);
-      const user = await targets.find(system, identity.email);
+      const [record, user] = await Promise.all([targets.session(system, input.sessionId), targets.find(system, identity.email)]);
       if (!user || user.disabled || !record?.enabled || record.uid !== user.uid || record.portalUid !== identity.uid || record.email !== identity.email || record.ownerEmail !== ownerEmail || record.memberIncarnation !== binding.incarnation || record.credentialRevision !== (binding.credentialRevision || null)) reject(403, 'account_unavailable');
       const expiresAtMs = clock() + SESSION_MS;
       await targets.saveSession(system, input.sessionId, { ...record, expiresAtMs, ...(local.memberIndex !== undefined ? { memberIndex: local.memberIndex } : {}) });
