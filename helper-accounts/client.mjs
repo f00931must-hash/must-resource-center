@@ -69,7 +69,7 @@ export function helperUi({ auth, toast }) {
     const show = element('button', '顯示／隱藏密碼', 'btn ghost'); show.type = 'button'; show.onclick = () => { password.type = password.type === 'password' ? 'text' : 'password'; };
     const status = element('p', configured ? '同學首次用密碼登入後，需自行更換密碼。老師之後可以重設，不能查看私人密碼。' : '後端尚未啟用，尚不能變更密碼。'); status.setAttribute('role', 'status');
     const verify = element('button', '重新驗證我的 Google 帳號', 'btn ghost'); verify.type = 'button'; verify.disabled = !configured;
-    verify.onclick = async () => { verify.disabled = true; try { await reauthenticateWithPopup(auth, new GoogleAuthProvider()); status.textContent = '已驗證，請設定臨時密碼。'; } catch { status.textContent = '驗證未完成，未變更密碼。'; } finally { verify.disabled = !configured; } };
+    verify.onclick = async () => { verify.disabled = true; try { await reauthenticateWithPopup(auth.currentUser, new GoogleAuthProvider()); status.textContent = '已驗證，請設定臨時密碼。'; } catch { status.textContent = '驗證未完成，未變更密碼。'; } finally { verify.disabled = !configured; } };
     const save = element('button', '設定臨時密碼', 'btn primary'); save.type = 'submit'; save.disabled = !configured;
     const cancel = element('button', '關閉', 'btn ghost'); cancel.type = 'button';
     const close = () => { password.value = ''; dialog.close(); dialog.remove(); };
