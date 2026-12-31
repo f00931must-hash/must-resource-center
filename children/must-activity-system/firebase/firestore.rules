@@ -1,0 +1,117 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Additional gate for NAS-issued helper sessions. Existing Google rules below
+    // are preserved; a delegated session can never become a teacher session.
+    function helperLoginAllowed() {
+      return request.auth == null
+        || request.auth.token.firebase.sign_in_provider != 'custom'
+        || helperCustomLogin();
+    }
+    function helperCustomLogin() {
+      return request.auth.token.get('helperBridge', 0) == 1
+        && request.auth.token.get('helperProject', '') == 'must-activity-form'
+        && request.auth.token.get('helperSessionId', '') is string
+        && request.auth.token.get('helperSessionId', '').matches('^[a-f0-9-]{36}$')
+        && exists(/databases/$(database)/documents/helperLoginSessions/$(request.auth.token.helperSessionId))
+        && helperSessionValid(get(/databases/$(database)/documents/helperLoginSessions/$(request.auth.token.helperSessionId)).data);
+    }
+    function helperSessionValid(s) {
+      return s.enabled == true && s.uid == request.auth.uid
+        && s.email == request.auth.token.email.lower()
+        && s.portalUid == request.auth.token.get('helperPortalUid', '')
+        && s.ownerEmail == request.auth.token.get('helperOwner', '')
+        && s.expiresAtMs > request.time.toMillis()
+        && helperMembershipMatches(s);
+    }
+
+    function helperMembershipMatches(s) {
+      let a = get(/databases/$(database)/documents/settings/admins).data;
+      return s.get('memberIndex', -1) is int && s.get('memberIndex', -1) >= 0
+        && s.memberIndex < a.users.size()
+        && a.users[s.memberIndex].email.lower() == s.email
+        && a.users[s.memberIndex].get('role', '') == 'assistant'
+        && a.users[s.memberIndex].get('enabled', true) == true
+        && a.users[s.memberIndex].get('ownerEmail', '').lower() == s.ownerEmail
+        && s.email in a.get('emails', []);
+    }
+
+
+    function signedIn() {
+      return request.auth != null && request.auth.token.email != null;
+    }
+
+    function email() {
+      return request.auth.token.email;
+    }
+
+    function isBuiltInAdmin() {
+      return signedIn() && email() in ["master004400@gmail.com"];
+    }
+
+    function isListedAdmin() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/settings/admins)
+        && email() in get(/databases/$(database)/documents/settings/admins).data.emails;
+    }
+
+    function isAdmin() {
+      return isBuiltInAdmin() || isListedAdmin();
+    }
+
+    match /activities/{activityId} {
+      allow read: if true;
+
+      // 老師管理活動；學生報名/回饋時只會更新人數
+      allow create, delete: if helperLoginAllowed() && (isAdmin());
+      allow update: if isAdmin() || true;
+
+      match /registrations/{studentId} {
+        allow create: if true;
+        allow get: if true;
+        allow list, update, delete: if helperLoginAllowed() && (isAdmin());
+      }
+
+      // 保險敏感資料與一般報名資料分開保存：學生只可建立，只有管理者可讀取/修改/刪除。
+      match /insurance/{studentId} {
+        allow create: if true;
+        allow read, update, delete: if helperLoginAllowed() && (isAdmin());
+      }
+
+      match /feedbacks/{studentId} {
+        allow create: if true;
+        allow get: if true;
+        allow list, update, delete: if helperLoginAllowed() && (isAdmin());
+      }
+    }
+
+
+    match /auditLogs/{logId} {
+      allow read, create: if helperLoginAllowed() && (isAdmin());
+      allow update, delete: if helperLoginAllowed() && (false);
+    }
+
+    match /settings/activityTags {
+      allow read: if helperLoginAllowed() && (request.auth != null);
+      allow create, update, delete: if helperLoginAllowed() && (isAdmin());
+    }
+
+    match /settings/certificationRoster {
+      allow read, create, update, delete: if helperLoginAllowed() && (isAdmin());
+    }
+
+    match /settings/certificationAttendance {
+      allow read, create, update, delete: if helperLoginAllowed() && (isAdmin());
+    }
+
+    match /settings/admins {
+      // 讓已登入老師可以讀取名單，才能判斷自己是否為管理者
+      allow read: if helperLoginAllowed() && (signedIn());
+      allow create, update: if helperLoginAllowed() && (isBuiltInAdmin() || isListedAdmin());
+      allow delete: if helperLoginAllowed() && (false);
+    }
+  }
+}
+

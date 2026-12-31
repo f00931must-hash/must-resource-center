@@ -7,8 +7,9 @@ service cloud.firestore {
     function me() { return get(/databases/$(database)/documents/portalUsers/$(email())).data; }
     function acceptedIdentity() {
       return request.auth.token.firebase.sign_in_provider == 'google.com'
-        || (request.auth.token.firebase.sign_in_provider == 'password'
+        || ((request.auth.token.firebase.sign_in_provider == 'password' || helperPortalSession())
           && me().role == 'assistant'
+          && helperAuthenticationFresh()
           && exists(/databases/$(database)/documents/helperPasswordBindings/$(email()))
           && get(/databases/$(database)/documents/helperPasswordBindings/$(email())).data.enabled == true
           && get(/databases/$(database)/documents/helperPasswordBindings/$(email())).data.resetRequired == false
@@ -18,6 +19,22 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/portalUsers/$(me().ownerEmail))
           && get(/databases/$(database)/documents/portalUsers/$(me().ownerEmail)).data.enabled == true
           && get(/databases/$(database)/documents/portalUsers/$(me().ownerEmail)).data.role in ['teacher', 'admin']);
+    }
+    function helperAuthenticationFresh() {
+      let started = request.auth.token.firebase.sign_in_provider == 'custom'
+        ? request.auth.token.get('helperAuthTime', 0) : request.auth.token.get('auth_time', 0);
+      return started > 0 && request.time.toMillis() < started * 1000 + 14400000;
+    }
+    function helperPortalSession() {
+      return request.auth.token.firebase.sign_in_provider == 'custom'
+        && request.auth.token.get('helperBridge', 0) == 1
+        && request.auth.token.get('helperProject', '') == 'must-resource-center-portal'
+        && request.auth.token.get('helperSessionId', '').matches('^[a-f0-9-]{36}$')
+        && exists(/databases/$(database)/documents/helperLoginSessions/$(request.auth.token.helperSessionId))
+        && get(/databases/$(database)/documents/helperLoginSessions/$(request.auth.token.helperSessionId)).data.enabled == true
+        && get(/databases/$(database)/documents/helperLoginSessions/$(request.auth.token.helperSessionId)).data.uid == request.auth.uid
+        && get(/databases/$(database)/documents/helperLoginSessions/$(request.auth.token.helperSessionId)).data.ownerEmail == me().ownerEmail
+        && get(/databases/$(database)/documents/helperLoginSessions/$(request.auth.token.helperSessionId)).data.expiresAtMs > request.time.toMillis();
     }
     function activeUser() { return meExists() && me().enabled == true && acceptedIdentity(); }
     function teacherActor() {

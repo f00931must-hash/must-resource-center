@@ -1,7 +1,11 @@
-import { signInWithEmailAndPassword, signOut, reauthenticateWithPopup, GoogleAuthProvider, setPersistence, browserSessionPersistence } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js';
+import { signInWithEmailAndPassword, signOut, reauthenticateWithPopup, GoogleAuthProvider, setPersistence, browserLocalPersistence } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js';
 import { helperAccounts } from './config.mjs';
 
 const messages = {
+  helper_service_unavailable: 'NAS 帳號服務尚未連線，原本 Google 登入仍可使用。',
+  helper_reader_update_required: 'NAS 連線程式尚未更新，尚不能設定帳號服務。',
+  helper_credentials_not_configured: '請先完成 NAS 帳號服務的一次性憑證設定。',
+  root_google_reauthentication_required: '請先重新驗證管理員 Google 帳號，再設定 NAS 憑證。',
   teacher_google_reauthentication_required: '請先重新驗證老師的 Google 帳號，再設定密碼。',
   not_your_helper: '只能管理自己名下、啟用中的小幫手。',
   account_unavailable: '帳號尚未啟用或歸屬已變更，請洽個管老師。',
@@ -12,9 +16,10 @@ const messages = {
   membership_changed: '歸屬或帳號狀態已變更，請重新確認。'
 };
 export function helperUi({ auth, toast }) {
-  const configured = helperAccounts.enabled && /^https:\/\/[^/]+\.run\.app$/.test(helperAccounts.apiBase);
+  const transportReady = helperAccounts.apiBase === 'https://must-nas-storage-access-test.f00931-must.workers.dev/helper';
+  const configured = helperAccounts.enabled && transportReady;
   async function api(path, data = {}) {
-    if (!configured) throw new Error('小幫手帳號密碼功能尚未啟用，原本的 Google 登入仍可使用。');
+    if (!transportReady) throw new Error('小幫手帳號服務尚未設定，原本的 Google 登入仍可使用。');
     const token = await auth.currentUser?.getIdToken();
     if (!token) throw new Error('請先登入。');
     const response = await fetch(helperAccounts.apiBase + '/v1/' + path, {
@@ -50,7 +55,7 @@ export function helperUi({ auth, toast }) {
       event.preventDefault(); if (!configured || button.disabled) return;
       button.disabled = true; status.textContent = '登入中…';
       try {
-        await setPersistence(auth, browserSessionPersistence);
+        await setPersistence(auth, browserLocalPersistence);
         await signInWithEmailAndPassword(auth, email.value.trim().toLowerCase(), password.value);
       } catch { status.textContent = '登入未完成。請確認帳號密碼及老師是否已啟用；忘記密碼請洽老師。'; }
       finally { password.value = ''; button.disabled = !configured; }
@@ -83,7 +88,7 @@ export function helperUi({ auth, toast }) {
   }
   async function validatePasswordLogin(user) {
     const token = await user.getIdTokenResult();
-    if (token.signInProvider !== 'password') return;
+    if (!['password', 'custom'].includes(token.signInProvider)) return;
     try {
       const state = await api('session');
       if (state.resetRequired) {
@@ -111,5 +116,22 @@ export function helperUi({ auth, toast }) {
       }
     } catch (error) { await signOut(auth); return { signedOut: true, message: error.message || '登入未完成，請稍後再試。' }; }
   }
-  return { loginPanel, passwordDialog, validatePasswordLogin };
+  async function configureBackend(file) {
+    if (!file || file.size > 16384) throw new Error('請選擇服務帳戶 JSON 憑證檔（最多 16 KiB）。');
+    const value = JSON.parse(await file.text());
+    if (value.type !== 'service_account' || value.project_id !== 'must-resource-center-portal' || value.client_email !== 'must-helper-credentials@must-resource-center-portal.iam.gserviceaccount.com') throw new Error('這不是此功能專用的入口服務帳戶憑證。');
+    const pending = await api('setup-key');
+    if (pending.configured) throw new Error('NAS 已設定憑證，這次不會覆蓋。');
+    const decode = text => Uint8Array.from(atob(text), value => value.charCodeAt(0));
+    const encode = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes)));
+    const rsa = await crypto.subtle.importKey('spki', decode(pending.publicKey), { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['wrapKey']);
+    const aes = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt']);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const email = auth.currentUser.email.toLowerCase();
+    const aad = new TextEncoder().encode(JSON.stringify({ challenge: pending.challenge, email, purpose: 'helper-account-credentials' }));
+    const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad }, aes, new TextEncoder().encode(JSON.stringify(value)));
+    const wrappedKey = await crypto.subtle.wrapKey('raw', aes, rsa, 'RSA-OAEP');
+    return api('setup-credentials', { challenge: pending.challenge, wrappedKey: encode(wrappedKey), iv: encode(iv), ciphertext: encode(ciphertext), replace: false });
+  }
+  return { loginPanel, passwordDialog, validatePasswordLogin, configureBackend, backendHealth: () => api('health') };
 }

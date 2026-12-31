@@ -1,48 +1,39 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
-const script = new URL('../../deploy-disabled.sh', import.meta.url).pathname;
-function mock(existing = false) {
-  const directory = mkdtempSync(join(tmpdir(), 'must-helper-deploy-test-'));
-  const log = join(directory, 'calls'), marker = join(directory, 'deployed');
+const script = new URL('../../prepare-nas-credentials.sh', import.meta.url).pathname;
+function mock() {
+  const directory = mkdtempSync(join(tmpdir(), 'must-helper-nas-iam-'));
+  const log = join(directory, 'calls');
   writeFileSync(join(directory, 'gcloud'), `#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$MOCK_GCLOUD_LOG"
 case "$1 $2 $3" in
   'auth list '*) echo 'test-admin@example.edu' ;;
-  'projects describe '*) echo 'must-resource-center-portal' ;;
-  'run services describe')
-    if [[ "$MOCK_EXISTING_SERVICE" == 1 || -f "$MOCK_GCLOUD_MARKER" ]]; then echo 'https://fake-emulator-service.run.app'; else exit 1; fi ;;
-  'iam service-accounts describe'|'iam roles describe') exit 1 ;;
-  'run deploy '*) touch "$MOCK_GCLOUD_MARKER" ;;
+  'iam roles describe'|'iam service-accounts describe') exit 1 ;;
+  'iam service-accounts keys') printf '{"type":"test-only"}' > "$5" ;;
 esac
 `, { mode: 0o700 });
-  const run = mode => spawnSync('bash', [script, mode], { encoding: 'utf8', env: { ...process.env, PATH: directory + ':' + process.env.PATH, MOCK_GCLOUD_LOG: log, MOCK_GCLOUD_MARKER: marker, MOCK_EXISTING_SERVICE: existing ? '1' : '0' } });
+  const run = mode => spawnSync('bash', [script, mode], { encoding: 'utf8', env: { ...process.env, PATH: directory + ':' + process.env.PATH, MOCK_GCLOUD_LOG: log, MUST_HELPER_CREDENTIAL_DIR: join(directory, 'private') } });
   const calls = () => { try { return readFileSync(log, 'utf8').trim().split('\n'); } catch { return []; } };
-  return { run, calls, cleanup: () => rmSync(directory, { recursive: true, force: true }) };
+  return { directory, run, calls, cleanup: () => rmSync(directory, { recursive: true, force: true }) };
 }
-test('default plan makes zero cloud calls', () => {
-  const f = mock(); try { const r = f.run('--plan'); assert.equal(r.status, 0); assert.deepEqual(f.calls(), []); } finally { f.cleanup(); }
+test('NAS plan performs no cloud call', () => { const f = mock(); try { assert.equal(f.run('--plan').status, 0); assert.deepEqual(f.calls(), []); } finally { f.cleanup(); } });
+test('retired Cloud Run script cannot create or enable anything', () => {
+  const r = spawnSync('bash', [new URL('../../deploy-disabled.sh', import.meta.url).pathname, '--deploy-disabled'], { encoding: 'utf8' });
+  assert.equal(r.status, 2); assert.match(r.stderr, /retired/);
 });
-test('existing Cloud Run service aborts without changing IAM, APIs or service', () => {
-  const f = mock(true); try {
-    const r = f.run('--deploy-disabled'); assert.equal(r.status, 3);
-    assert.equal(f.calls().some(line => /^(services enable|iam |projects add-iam-policy-binding|run deploy)/.test(line)), false);
-  } finally { f.cleanup(); }
-});
-test('deployment pins project, separates build/runtime and keeps password APIs disabled without any data migration', () => {
+test('NAS provisioning only configures dedicated IAM, never billing, compute, rules, passwords or existing users', () => {
   const f = mock(); try {
-    const r = f.run('--deploy-disabled'); assert.equal(r.status, 0, r.stderr);
-    const calls = f.calls(), deploy = calls.find(line => line.startsWith('run deploy'));
-    assert.match(deploy, /--project=must-resource-center-portal/);
-    assert.match(deploy, /HELPER_PASSWORD_ENABLED=false/);
-    assert.match(deploy, /--service-account=must-helper-credentials@/);
-    assert.match(deploy, /--build-service-account=projects\/must-resource-center-portal\/serviceAccounts\/must-helper-build@/);
-    assert.match(deploy, /--max-instances=1/);
+    const r = f.run('--prepare'); assert.equal(r.status, 0, r.stderr);
+    const calls = f.calls();
+    assert.equal(calls.some(line => /^(billing |run |builds |artifacts |firestore |identity |firebase )/.test(line)), false);
     assert.equal(calls.some(line => /roles\/(owner|editor|firebaseauth.admin|iam.serviceAccountTokenCreator)/.test(line)), false);
-    assert.equal(calls.some(line => /^(firestore |identity |firebase |iam service-accounts keys|run services delete)/.test(line)), false);
-    assert.match(r.stdout, /INACTIVE_BACKEND_URL=https:\/\/fake-emulator-service.run.app/);
+    assert.equal(calls.filter(line => line.startsWith('iam service-accounts keys create')).length, 1);
+    for (const line of calls.filter(line => line.startsWith('services enable'))) assert.match(line, /^services enable iam.googleapis.com iamcredentials.googleapis.com --project=/);
+    assert.match(r.stdout, /PRIVATE_CREDENTIAL_FILE=/); assert.equal(r.stdout.includes('"type"'), false);
+    const again = f.run('--prepare'); assert.equal(again.status, 3);
   } finally { f.cleanup(); }
 });

@@ -1,0 +1,24 @@
+services:
+  helper-auth:
+    image: node:24-bookworm-slim
+    container_name: resource-helper-auth
+    restart: unless-stopped
+    network_mode: container:resource-nas-agent-auto
+    command: ["node", "/source/nas-bootstrap.mjs"]
+    environment:
+      NODE_ENV: production
+      HELPER_PASSWORD_ENABLED: "false"
+    volumes:
+      - ${HELPER_SOURCE_DIR:?Set the NAS absolute helper source directory}:/source:ro
+      - helper-auth-runtime:/runtime
+      - helper-auth-private:/private
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+volumes:
+  helper-auth-runtime:
+  helper-auth-private:

@@ -25,7 +25,7 @@ beforeEach(async () => {
   });
 });
 function context(email, uid, provider) {
-  return env.authenticatedContext(uid, { email, email_verified: provider === 'google.com', firebase: { sign_in_provider: provider, identities: {} } }).firestore();
+  return env.authenticatedContext(uid, { email, auth_time: Math.floor(Date.now()/1000), email_verified: provider === 'google.com', firebase: { sign_in_provider: provider, identities: {} } }).firestore();
 }
 async function alter(collectionName, id, fields) {
   await env.withSecurityRulesDisabled(context => updateDoc(doc(context.firestore(), collectionName, id), fields));
@@ -88,4 +88,18 @@ test('valid helper keeps existing group-scoped metadata writes but cannot write 
   const payload = { senderEmail: helper, recipientEmail: teacher, groupOwnerEmail: teacher, name: 'emulator-only' };
   await assertSucceeds(setDoc(doc(db, 'fileExchange', 'own-group-test'), payload));
   await assertFails(setDoc(doc(db, 'fileExchange', 'other-group-test'), { ...payload, groupOwnerEmail: other, recipientEmail: other }));
+});
+test('portal delegated inventory session remains helper-only and expires', async () => {
+  const sessionId = '22222222-2222-4222-8222-222222222222';
+  await env.withSecurityRulesDisabled(context => setDoc(doc(context.firestore(), 'helperLoginSessions', sessionId), { enabled: true, uid: 'helper-uid', ownerEmail: teacher, expiresAtMs: Date.now() + 600000 }));
+  const db = env.authenticatedContext('helper-uid', { email: helper, email_verified: false,
+    firebase: { sign_in_provider: 'custom', identities: {} }, helperBridge: 1, helperProject: 'must-resource-center-portal', helperSessionId: sessionId, helperAuthTime: Math.floor(Date.now()/1000) }).firestore();
+  await assertSucceeds(getDoc(doc(db, 'systems', 'test')));
+  await alter('helperLoginSessions', sessionId, { expiresAtMs: 0 });
+  await assertFails(getDoc(doc(db, 'systems', 'test')));
+});
+test('password helper must reauthenticate after four hours even when the stored binding is enabled', async () => {
+  const db = env.authenticatedContext('helper-uid', { email: helper, auth_time: Math.floor(Date.now()/1000)-18000, email_verified: false,
+    firebase: { sign_in_provider: 'password', identities: {} } }).firestore();
+  await assertFails(getDoc(doc(db, 'systems', 'test')));
 });

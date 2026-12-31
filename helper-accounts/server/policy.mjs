@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 export class AccountError extends Error {
   constructor(status, code) { super(code); this.status = status; this.code = code; }
 }
@@ -52,7 +53,7 @@ export function commands({ store, auth }) {
       await store.saveBinding(email, {
         schema: 1, enabled: true, uid: account.uid, email, ownerEmail: target.ownerEmail,
         incarnation: memberStamp(target), memberCreatedAt: target.createdAt ?? null,
-        updatedBy: identity.email, resetRequired: true
+        updatedBy: identity.email, resetRequired: true, credentialRevision: randomUUID()
       });
       return { ok: true, email, googlePreserved: Boolean(account.providers?.includes('google.com')), resetRequired: true };
     });
@@ -71,7 +72,9 @@ export function commands({ store, auth }) {
       const member = await store.member(identity.email);
       const owner = member?.ownerEmail ? await store.member(member.ownerEmail) : null;
       const binding = await store.binding(identity.email);
-      if (!['password', 'google.com'].includes(identity.provider) ||
+      const age = identity.now - (identity.originAuthTime ?? identity.authTime);
+      if (!Number.isFinite(age) || age < 0 || age > 4 * 60 * 60 ||
+          !(['password', 'google.com'].includes(identity.provider) || identity.provider === 'custom' && identity.helperBridge === true) ||
           !boundMember(binding, identity, member) || !owner || owner.enabled !== true || !['teacher', 'admin'].includes(owner.role)) reject(403, 'account_unavailable');
       return { ok: true, email: identity.email, ownerEmail: member.ownerEmail, resetRequired: binding.resetRequired === true };
     },
@@ -85,7 +88,7 @@ export function commands({ store, auth }) {
         await auth.setPassword(identity.uid, password);
         await auth.revoke(identity.uid);
         const binding = await store.binding(identity.email);
-        await store.saveBinding(identity.email, { ...binding, resetRequired: false, updatedBy: identity.email });
+        await store.saveBinding(identity.email, { ...binding, resetRequired: false, updatedBy: identity.email, credentialRevision: randomUUID() });
         return { ok: true, signInAgain: true };
       });
     }
