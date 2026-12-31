@@ -6,19 +6,24 @@ import { commands, reject, emailOf } from './policy.mjs';
 import { broker } from './broker.mjs';
 import { PORTAL_PROJECT } from './systems.mjs';
 
-export function firebaseRuntime({ credential, projectOverrides = {}, namespace = 'helper-nas' }) {
+export function projectClients({ centralCredential, projectOverrides = {}, namespace = 'helper-nas' }) {
   const apps = new Map(), project = id => projectOverrides[id] || id;
-  const centralCredential = credential?.getAccessToken ? credential : cert(credential);
-  function application(id) {
-    if (!apps.has(id)) {
-      // The public Credential interface deliberately selects the SDK's IAM
-      // signer for child projects. Only the central private key is on the NAS.
-      const authCredential = id === PORTAL_PROJECT ? centralCredential : { getAccessToken: () => centralCredential.getAccessToken() };
-      apps.set(id, initializeApp({ credential: authCredential, projectId: project(id),
-        ...(id !== PORTAL_PROJECT ? { serviceAccountId: `must-helper-signer@${id}.iam.gserviceaccount.com` } : {}) }, `${namespace}:${id}`));
+  function application(id, forDatabase = false) {
+    const key = forDatabase && id !== PORTAL_PROJECT ? 'database:' + id : id;
+    if (!apps.has(key)) {
+      // Auth uses the child's keyless IAM signer; Firestore needs the actual
+      // certificate credential, scoped to the explicit child project.
+      const authCredential = id === PORTAL_PROJECT || forDatabase ? centralCredential : { getAccessToken: () => centralCredential.getAccessToken() };
+      apps.set(key, initializeApp({ credential: authCredential, projectId: project(id),
+        ...(id !== PORTAL_PROJECT && !forDatabase ? { serviceAccountId: `must-helper-signer@${id}.iam.gserviceaccount.com` } : {}) }, `${namespace}:${key}`));
     }
-    return apps.get(id);
+    return apps.get(key);
   }
+  return { apps, application, database: id => getFirestore(application(id, true)) };
+}
+export function firebaseRuntime({ credential, projectOverrides = {}, namespace = 'helper-nas' }) {
+  const centralCredential = credential?.getAccessToken ? credential : cert(credential);
+  const { apps, application, database } = projectClients({ centralCredential, projectOverrides, namespace });
   const central = application(PORTAL_PROJECT), firebase = getAuth(central), db = getFirestore(central);
   const member = async email => {
     const snap = await db.collection('portalUsers').doc(emailOf(email)).get();
@@ -43,7 +48,7 @@ export function firebaseRuntime({ credential, projectOverrides = {}, namespace =
   const targets = {
     async documents(system, email) {
       if (system.mode === 'portal') return { member: await member(email) };
-      const childDb = getFirestore(application(system.projectId));
+      const childDb = database(system.projectId);
       const get = async path => (await childDb.doc(path).get()).data() || null;
       if (system.mode === 'credit') return { member: await get('authorizedUsers/' + email) };
       if (system.mode === 'service') return { access: await get('settings/serviceAccess'), member: await get('serviceAssistants/' + email) };
@@ -56,8 +61,8 @@ export function firebaseRuntime({ credential, projectOverrides = {}, namespace =
       try { const user = await child.createUser({ email }); return { uid: user.uid, email: user.email }; }
       catch (error) { if (error.code === 'auth/email-already-exists') return find(child, email); throw error; }
     },
-    session: async (system, sessionId) => (await getFirestore(application(system.projectId)).collection('helperLoginSessions').doc(sessionId).get()).data() || null,
-    saveSession: (system, sessionId, data) => getFirestore(application(system.projectId)).collection('helperLoginSessions').doc(sessionId).set(data),
+    session: async (system, sessionId) => (await database(system.projectId).collection('helperLoginSessions').doc(sessionId).get()).data() || null,
+    saveSession: (system, sessionId, data) => database(system.projectId).collection('helperLoginSessions').doc(sessionId).set(data),
     token: (system, uid, claims) => getAuth(application(system.projectId)).createCustomToken(uid, claims)
   };
   const bridge = broker({ accounts, store, targets });
