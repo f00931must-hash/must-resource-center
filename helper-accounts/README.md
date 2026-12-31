@@ -6,6 +6,8 @@
 
 老師原本的 Google 登入保留。小家長／幫手的帳號密碼表單分開顯示；原小幫手的 Google 按鈕保留。
 
+獨立試用頁位於 `helper-accounts/pilot/`，只讀取帳號名單；正式入口尚未改用本草稿。
+
 第一版採電子郵件為登入帳號，直接接續既有 portalUsers 身分，沒有改成學號或重建帳號。老師先透過既有「新增小幫手」建立名單，再在自己小幫手列按「登入帳號／重設密碼」。既有帳號可直接啟用。設定／重設時老師輸入臨時密碼，可以切換顯示；密碼僅送到登入後端，不寫入資料表、日誌或前端儲存空間。
 
 同學首次以臨時密碼登入，必須自行更改密碼；使用 Google 登入不受此流程影響。老師之後只可重設，無法查看同學的私人密碼。這與「老師永遠能看到學生的現有密碼」不同，尚需向使用者明確說明。
@@ -30,16 +32,16 @@
 
 ## 目前明確未完成的部分
 
-1. Cloud Run 後端部署、服務身分權限與 Firebase Email/Password provider 設定：本工作環境沒有可用的 Google Cloud 部署登入。
-2. 正式 Firestore 規則的 Emulator 測試及發布：本次只進行 JavaScript 與本機 Worker 測試，沒有存取正式 Firestore。
+1. Cloud Run 後端部署、服務身分權限與 Firebase Email/Password provider 設定：本工作環境的 Google Cloud 主控台回傳 403；目前無法從代理瀏覽器部署。一次性未啟用後端部署步驟見 `DEPLOY.md`。
+2. 正式 Firestore 規則發布：已通過本機 Auth／Firestore Emulator 整合測試，尚未發布，沒有存取正式 Firestore。
 3. 各子系統分屬不同 Firebase 專案，入口登入不會自動登入其他專案。服務紀錄、行政文書、學分等尚需逐套接入、驗證。不得假稱入口改完就已全部可用，也不能提前打開功能開關。
 4. 尚無 iPhone／實際使用者的端對端登入測試。
 
 ## 部署順序（完成前開關維持關閉）
 
-先於隔離專案部署及測試，驗證老師不能用密碼登入、其他老師不能重設他人小幫手、停用／刪除重建／轉移後舊登入被拒絕、Google 原 UID 與 provider 不變、資料無寫入。需在 Emulator 驗證規則。
+已在隔離的 `demo-must-helper-accounts` 本機 Auth／Firestore 模擬器驗證 Google 原 UID／provider 保留、平台密碼登入、首次修改密碼及正式規則的存取邊界。下一步可先依 `DEPLOY.md` 部署開關關閉的新後端，再選定試用帳號；不可直接大量啟用。
 
-正式部署使用獨立 Cloud Run 服務 `must-helper-accounts`，專案 `must-resource-center-portal`，不要改現有 AI 服務。使用獨立 runtime service account，最小必要 Firebase Authentication 管理和本服務 Firestore 操作權限；禁止使用 Owner/Editor 或下載私鑰。後端資料操作已限縮於上述集合，但 IAM Firestore 權限通常為資料庫層級，應在部署前確認。
+正式部署使用獨立 Cloud Run 服務 `must-helper-accounts`，專案 `must-resource-center-portal`，不要改現有 AI 服務。使用獨立 runtime service account，部署腳本使用自訂角色限定 Auth 使用者 get/create/update 及必要的 Firestore 文件／交易權限，不包含 Auth provider 設定或 Auth 帳號刪除；禁止使用 Owner/Editor 或下載私鑰。後端資料操作已限縮於上述集合，但 IAM Firestore 權限通常為資料庫層級，應在部署前確認。
 
 Cloud Run 預設 HELPER_PASSWORD_ENABLED 不設或 false；健康檢查不代表已啟用。CORS 固定 GitHub Pages origin；所有業務端點都驗證 Firebase token（含撤銷）。老師修改密碼另要求 Google 驗證時間不超過五分鐘。
 
@@ -53,7 +55,9 @@ Cloud Run 預設 HELPER_PASSWORD_ENABLED 不設或 false；健康檢查不代表
 
 `cd nas-storage/api && npm test`
 
-測試使用假的使用者及記憶體儲存，不連線正式 Firebase 或 NAS。密碼測試驗證沒有變更任何 portalUsers 內容；NAS 測試驗證新登入需後端綁定確認，保留既有共享邊界與 Google 行為。
+另執行 `cd helper-accounts/server && npm ci && npm run test:emulator`（Java 21、Firebase CLI 15）。
+
+帳號政策與部署安全檢查共 29 項通過；Auth／Firestore 模擬器整合與規則共 12 項通過；既有 NAS／Worker 回歸 69 項通過。本機模擬器使用 demo 專案，不連線正式 Firebase 或 NAS。密碼測試驗證沒有變更任何 portalUsers 內容；NAS 測試驗證新登入需後端綁定確認，保留既有共享邊界與 Google 行為。
 
 ## 回復
 

@@ -5,7 +5,11 @@ import { getAuth } from 'firebase-admin/auth';
 import { getFirestore, FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { commands, reject, emailOf } from './policy.mjs';
 
-const PROJECT = 'must-resource-center-portal';
+const localTest = process.env.NODE_ENV === 'test' &&
+  /^127\.0\.0\.1:\d+$/.test(process.env.FIREBASE_AUTH_EMULATOR_HOST || '') &&
+  /^127\.0\.0\.1:\d+$/.test(process.env.FIRESTORE_EMULATOR_HOST || '');
+if (!localTest && (process.env.FIREBASE_AUTH_EMULATOR_HOST || process.env.FIRESTORE_EMULATOR_HOST)) throw new Error('Emulators require isolated local test mode');
+const PROJECT = localTest ? 'demo-must-helper-accounts' : 'must-resource-center-portal';
 const app = initializeApp({ credential: applicationDefault(), projectId: PROJECT });
 const firebase = getAuth(app), db = getFirestore(app);
 const ORIGIN = 'https://f00931must-hash.github.io';
@@ -13,7 +17,7 @@ const ENABLED = process.env.HELPER_PASSWORD_ENABLED === 'true';
 const store = {
   async member(email) {
     const snap = await db.collection('portalUsers').doc(emailOf(email)).get();
-    return snap.exists ? { ...snap.data(), incarnation: snap.createTime.toDate().toISOString() } : null;
+    return snap.exists ? { ...snap.data(), incarnation: `${snap.createTime.seconds}:${snap.createTime.nanoseconds}` } : null;
   },
   async binding(email) {
     return (await db.collection('helperPasswordBindings').doc(emailOf(email)).get()).data() || null;
@@ -52,10 +56,11 @@ async function body(req) {
   try { const data = JSON.parse(Buffer.concat(chunks).toString('utf8')); if (!data || Array.isArray(data) || typeof data !== 'object') reject(400, 'invalid_request'); return data; }
   catch { reject(400, 'invalid_request'); }
 }
-http.createServer(async (req, res) => {
+const server = http.createServer(async (req, res) => {
   const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Vary': 'Origin' };
   const send = (status, data) => { res.writeHead(status, headers); res.end(JSON.stringify(data)); };
   try {
+    if (req.url === '/healthz' && req.method === 'GET') return send(200, { ok: true, service: 'must-helper-accounts', enabled: ENABLED });
     if (req.headers.origin !== ORIGIN) reject(403, 'origin_denied');
     headers['Access-Control-Allow-Origin'] = ORIGIN;
     if (req.method === 'OPTIONS') { Object.assign(headers, { 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Max-Age': '600' }); return send(204, null); }
@@ -75,4 +80,8 @@ http.createServer(async (req, res) => {
     // No token, email, password, SDK exception, or request body is logged/returned.
     send(error.status || 503, { ok: false, error: error.code && error.status ? error.code : 'account_service_unavailable' });
   }
-}).listen(Number(process.env.PORT || 8080), '0.0.0.0');
+});
+server.requestTimeout = 15000;
+server.headersTimeout = 10000;
+server.keepAliveTimeout = 5000;
+server.listen(Number(process.env.PORT || 8080), localTest ? '127.0.0.1' : '0.0.0.0');

@@ -107,9 +107,9 @@ export function helperUi({ auth, toast }) {
             catch (error) { status.textContent = error.message; save.disabled = cancel.disabled = false; }
           };
         });
-        await signOut(auth); throw new Error('密碼已更新，請用新密碼重新登入。');
+        await signOut(auth); return { signedOut: true, message: '密碼已更新，請用新密碼重新登入。' };
       }
-    } catch (error) { await signOut(auth); throw error; }
+    } catch (error) { await signOut(auth); return { signedOut: true, message: error.message || '登入未完成，請稍後再試。' }; }
   }
   return { loginPanel, passwordDialog, validatePasswordLogin };
 }

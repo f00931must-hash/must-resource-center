@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>小幫手登入試用｜資源教室</title>
+  <link rel="stylesheet" href="../style.css?v=20261231-pilot1">
+  <style>
+    *{box-sizing:border-box}body{margin:0;background:#eef5f2;color:#264c45;font-family:system-ui,"Noto Sans TC",sans-serif;line-height:1.6}main{max-width:1000px;margin:auto;padding:36px 20px}header{display:flex;justify-content:space-between;align-items:center;gap:20px}h1{font-size:28px;margin:4px 0}small{color:#6a7c75}.card{background:#fff;border:1px solid #d9e7df;border-radius:22px;margin:24px 0;padding:28px}.notice{background:#fff7df;border:1px solid #e8dba5;padding:14px 18px;border-radius:14px}.btn{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:10px 18px;border-radius:12px;border:1px solid #b8cdc3;font:inherit;text-decoration:none;cursor:pointer}.primary{background:#285e50;border-color:#285e50;color:#fff}.ghost{background:#fff;color:#285e50}.hidden{display:none!important}.helper-login-panel{margin-top:24px}.account-row{display:flex;justify-content:space-between;align-items:center;gap:20px;padding:20px 0;border-bottom:1px solid #e4ece7}.account-row p{margin:4px 0;color:#687b71}#status{min-height:26px}#toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);padding:14px 22px;border-radius:14px;background:#214e48;color:white;max-width:90vw}button:disabled{opacity:.5;cursor:not-allowed}@media(max-width:600px){header,.account-row{align-items:flex-start;flex-direction:column}.card{padding:20px}h1{font-size:24px}}
+  </style>
+</head>
+<body>
+<main>
+  <header><div><small>明新科技大學・資源教室</small><h1>小家長／幫手登入試用</h1></div><a class="btn ghost" href="../../index.html">回正式入口</a></header>
+  <p class="notice" id="deploymentState">正在確認試用功能狀態…</p>
+  <section class="card" id="loginPage">
+    <h2>老師／既有 Google 帳號</h2>
+    <p>老師維持 Google 登入。既有小幫手也可繼續使用原本的 Google 帳號。</p>
+    <button class="btn primary" id="googleLogin">使用 Google 登入</button>
+  </section>
+  <section class="card hidden" id="accountPage">
+    <header><div><h2 id="accountName"></h2><p id="accountEmail"></p></div><button class="btn ghost" id="logout">登出</button></header>
+    <p id="status" role="status"></p>
+    <div id="teacherPanel" class="hidden"><h3>我的小幫手帳號</h3><p>只列出自己名下的小幫手；設定平台密碼時接續原身分與授權。</p><div id="accountList"></div></div>
+    <div id="helperPanel" class="hidden"><p>此頁只測試登入，不會修改學生、表單或檔案資料。既有權限仍以所屬老師的設定為準。</p></div>
+  </section>
+</main>
+<div class="hidden" id="toast" role="status"></div>
+<script type="module" src="./pilot.mjs?v=20261231-pilot1"></script>
+</body>
+</html>
