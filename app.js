@@ -1,4 +1,4 @@
-import {helperUi} from "./helper-accounts/client.mjs?v=20261231-draft1";
+import {helperUi} from "./helper-accounts/client.mjs?v=20261231-password6";
 import {renderHomeCards} from "./portal-home-cards.mjs?v=20261230-nas";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js";
