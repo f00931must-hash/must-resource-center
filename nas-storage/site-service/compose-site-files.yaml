@@ -1,0 +1,43 @@
+version: "3.8"
+services:
+  site-files:
+    image: node:24-bookworm-slim
+    container_name: resource-site-files
+    restart: unless-stopped
+    network_mode: "container:resource-nas-agent-auto"
+    command: ["node", "/source/site-bootstrap.mjs"]
+    environment:
+      NODE_ENV: production
+    volumes:
+      - type: bind
+        source: /share/資源教室NAS底加/系統附件存放區/site-files-service
+        target: /source
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /share/資源教室NAS底加/系統附件存放區/公告系統附件
+        target: /announcement-attachments
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /share/資源教室NAS底加/系統附件存放區/活動系統附件
+        target: /activity-attachments
+        bind:
+          create_host_path: false
+      - site-files-runtime:/runtime
+      - site-files-private:/private
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - DAC_OVERRIDE
+      - CHOWN
+      - FOWNER
+volumes:
+  site-files-runtime:
+  site-files-private:

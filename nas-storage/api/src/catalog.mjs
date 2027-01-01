@@ -1,3 +1,4 @@
+import {siteDownload} from './site-download.mjs';
 import { uploadInput, uploadResult } from './upload.mjs';
 import { helperInput, helperResult } from './helper-rpc.mjs';
 import { fail, json, failure } from './errors.mjs';
@@ -103,6 +104,10 @@ export class NasCatalogBridge {
       }
       if (request.method !== 'POST') fail(405, 'method_not_allowed');
       const data = await request.json();
+      if(new URL(request.url).pathname==='/site-download'){
+        if(!sockets.length||!this.ctx.getWebSockets('helper-v1').includes(sockets[0]))fail(503,'site_reader_unavailable');
+        return await siteDownload(this,data,sockets[0]);
+      }
       if (typeof data.email !== 'string' || !/^[^\s@/]+@[^\s@/]+$/.test(data.email)) fail(400, 'invalid_request');
       const { email, op = 'list_roots', ...args } = data, input = op === 'helper_request' ? helperInput(args) : nativeInput(op, args);
       if (!sockets.length) fail(503, 'nas_not_connected');
@@ -111,13 +116,17 @@ export class NasCatalogBridge {
       if ((!['list_roots', 'list_entries', 'read_chunk'].includes(op) || input.scope) && !this.ctx.getWebSockets('catalog-v3').includes(sockets[0])) fail(503, 'nas_reader_update_required');
       if (op.startsWith('upload_') && !this.ctx.getWebSockets('catalog-v4').includes(sockets[0])) fail(503, 'nas_reader_update_required');
       const publicRead=input.op==='helper_request'&&input.path.startsWith('/v1/public-file-');
-      if(publicRead&&(this.publicQueue.length||this.pending.size>=3)){
-        if(this.publicQueue.length>=64)fail(429,'nas_busy');
-        return await new Promise(resolve=>{const job={socket:sockets[0],input,email,resolve};job.timer=setTimeout(()=>{const i=this.publicQueue.indexOf(job);if(i>=0)this.publicQueue.splice(i,1);resolve(json({error:'nas_timeout'},503));},20000);this.publicQueue.push(job);this.drainPublic();});
-      }
+      if(publicRead)return await this.publicRequest(sockets[0],input,email);
       if(this.pending.size>=4)fail(429,'nas_busy');
       return await this.dispatch(sockets[0],input,email);
     } catch (error) { return failure(error); }
+  }
+  publicRequest(socket,input,email){
+    if(this.publicQueue.length||this.pending.size>=3){
+      if(this.publicQueue.length>=64)return Promise.resolve(json({error:'nas_busy'},429));
+      return new Promise(resolve=>{const job={socket,input,email,resolve};job.timer=setTimeout(()=>{const i=this.publicQueue.indexOf(job);if(i>=0)this.publicQueue.splice(i,1);resolve(json({error:'nas_timeout'},503));},20000);this.publicQueue.push(job);this.drainPublic();});
+    }
+    return this.dispatch(socket,input,email);
   }
   dispatch(socket,input,email){
     const id=crypto.randomUUID();
@@ -168,4 +177,5 @@ export class NasCatalogBridge {
   webSocketClose() { this.stopPublic('nas_not_connected'); for (const id of this.pending.keys()) this.settle(id, json({ error: 'nas_not_connected' }, 503)); }
   webSocketError() { this.webSocketClose(); }
 }
+
 

@@ -35,10 +35,17 @@ export async function createPublicReader({manifest,roots}){
   return {ok:true,name:path.basename(f.entry.relative),type:f.type,size:f.bytes.length,sha256:f.sha256,offset,data:data.toString('base64'),eof:offset+data.length===f.bytes.length};
  }};
 }
+export async function siteGateway(action,payload,authorization,fetcher=fetch){
+ if(!['status','start','chunk','finish','abort','read'].includes(action)||!payload||Array.isArray(payload)||typeof payload!=='object'||typeof authorization!=='string'||!/^Bearer [A-Za-z0-9_.-]{1,8192}$/.test(authorization))fail(400,'invalid_site_request');
+ try{const response=await fetcher('http://127.0.0.1:18084/v1/site-file-'+action,{method:'POST',headers:{Authorization:authorization,Origin:'https://f00931must-hash.github.io','Content-Type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(14000)});if(![200,400,401,403,404,405,409,413,415,429,503].includes(response.status))fail(503,'site_service_unavailable');const reader=response.body.getReader(),parts=[];let size=0;while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>196608){await reader.cancel();fail(503,'site_service_unavailable');}parts.push(Buffer.from(value));}const body=JSON.parse(Buffer.concat(parts).toString());if(!body||typeof body!=='object'||Array.isArray(body))fail(503,'site_service_unavailable');return {status:response.status,body};}catch(e){if(e.status)throw e;fail(503,'site_service_unavailable');}
+}
 export function createServer(reader){return http.createServer(async(req,res)=>{res.setHeader('Content-Type','application/json');res.setHeader('X-Content-Type-Options','nosniff');try{
  if(req.url==='/healthz'&&req.method==='GET'){res.end(JSON.stringify({ok:true,service:'must-public-files-nas',readOnly:true}));return;}
  const op=/^\/v1\/public-file-(status|read)$/.exec(req.url)?.[1];if(req.method!=='POST'||!op)fail(404,'not_found');
- let size=0;const chunks=[];for await(const chunk of req){size+=chunk.length;if(size>4096)fail(413,'request_too_large');chunks.push(chunk);}let body;try{body=JSON.parse(Buffer.concat(chunks).toString())}catch{fail(400,'invalid_request')}
+ let size=0;const chunks=[];for await(const chunk of req){size+=chunk.length;if(size>(op==='read'?196608:4096))fail(413,'request_too_large');chunks.push(chunk);}let body;try{body=JSON.parse(Buffer.concat(chunks).toString())}catch{fail(400,'invalid_request')}
+ if(!body.siteOperation&&size>4096)fail(413,'request_too_large');
+ if(op==='read'&&body.siteOperation){if(Object.keys(body).some(k=>!['siteOperation','payload'].includes(k)))fail(400,'invalid_site_request');const result=await siteGateway(body.siteOperation,body.payload,req.headers.authorization);res.statusCode=result.status;res.end(JSON.stringify(result.body));return;}
  res.end(JSON.stringify(await reader.execute(op,body)));
  }catch(e){res.statusCode=e.status||503;res.end(JSON.stringify({ok:false,error:e.code&&e.status?e.code:'public_nas_unavailable'}));}})}
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){const manifest=JSON.parse(await readFile(new URL('./public-manifest.json',import.meta.url)));const reader=await createPublicReader({manifest,roots:{announcement:'/announcement-attachments',activity:'/activity-attachments'}});createServer(reader).listen(18083,'127.0.0.1',()=>console.log('Public attachment reader listening on loopback 18083; read-only'));}
+

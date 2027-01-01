@@ -1,3 +1,4 @@
+import {siteFiles} from './site-files.mjs';
 import {cachedPublicFiles} from './public-file-cache.mjs';
 import { managedCommand } from './managed.mjs';
 import { controlsService } from './controls-service.mjs';
@@ -84,7 +85,8 @@ export default {
     const helperPath = url.pathname.startsWith('/helper/v1/');
     const budgetPath = url.pathname.startsWith('/budget-files/');
     const publicPath = url.pathname.startsWith('/public-files/');
-    if (!url.pathname.startsWith('/v1/') && !helperPath && !budgetPath && !publicPath) {
+    const sitePath=url.pathname.startsWith('/site-files/');
+    if (!url.pathname.startsWith('/v1/') && !helperPath && !budgetPath && !publicPath && !sitePath) {
       if (request.method !== 'GET' && request.method !== 'HEAD') return json({ error: 'method_not_allowed' }, 405);
       if (url.pathname === '/') return Response.redirect(url.origin + '/nas-storage/login-test.html', 302);
       if (!env.ASSETS) return json({ error: 'not_found' }, 404);
@@ -106,6 +108,8 @@ export default {
         response = new Response(null, { status: 204, headers: {
           'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
           'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Max-Age': '600' } });
+      } else if (sitePath) {
+        response=await siteFiles(request,env,ctx);
       } else if (publicPath) {
         response=await cachedPublicFiles(request,env,ctx);
       } else if (budgetPath) {
@@ -156,7 +160,7 @@ export default {
     } catch (error) { response = failure(error); }
     const headers = new Headers(response.headers); for (const [key, value] of Object.entries(cors)) headers.set(key, value);
     headers.set('X-Content-Type-Options', 'nosniff');
-    if(!(publicPath&&url.pathname==='/public-files/file'&&(response.ok||response.status===304)))headers.set('Cache-Control', 'no-store');
+    if(!((publicPath&&url.pathname==='/public-files/file'||sitePath&&url.pathname==='/site-files/file')&&(response.ok||response.status===304)))headers.set('Cache-Control', 'no-store');
     return new Response(response.body, { status: response.status, headers });
   }
 };
@@ -167,6 +171,7 @@ export class NasWorkspace {
     catch (error) { return failure(error); }
   }
 }
+
 
 
 

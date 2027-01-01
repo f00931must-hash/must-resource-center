@@ -1,3 +1,4 @@
+import {siteEnvelope,siteReply} from './site-rpc.mjs';
 import { fail } from './errors.mjs';
 const publicOps=['status','read'];
 const publicPath=path=>typeof path==='string'&&publicOps.some(op=>path==='/v1/public-file-'+op);
@@ -9,6 +10,7 @@ export function helperInput(data) {
   if (!data || Object.keys(data).some(key => !['path', 'token', 'body'].includes(key)) || !paths.has(data.path) ||
       typeof data.token !== 'string' || !/^[A-Za-z0-9_.-]{1,8192}$/.test(data.token) ||
       !data.body || Array.isArray(data.body) || typeof data.body !== 'object' || JSON.stringify(data.body).length > (largePath(data.path)?196608:32768)) fail(400, 'invalid_helper_request');
+  if(data.body.siteOperation){if(data.path!=='/v1/public-file-read')fail(400,'invalid_site_request');siteEnvelope(data.body);}
   return { op: 'helper_request', path: data.path, token: data.token, body: data.body };
 }
 const fields = {
@@ -28,6 +30,7 @@ const fields = {
   '/v1/exchange': ['customToken', 'sessionId', 'uid', 'projectId', 'expiresAtMs'], '/v1/renew': ['expiresAtMs'], '/v1/end-session': []
 };
 export function helperResult(message, input) {
+  if(input.path==='/v1/public-file-read'&&input.body?.siteOperation)return siteReply(message,input);
   const { helperStatus: status, helperBody: body } = message;
   if (![200, 400, 401, 403, 404, 405, 409, 413, 415, 429, 503].includes(status) || !body || typeof body !== 'object' || Array.isArray(body) || JSON.stringify(body).length > (largePath(input.path)?196608:32768)) fail(503, 'invalid_helper_reply');
   if (status !== 200) {
@@ -61,4 +64,5 @@ export function helperResult(message, input) {
   }
   return { status, body };
 }
+
 
