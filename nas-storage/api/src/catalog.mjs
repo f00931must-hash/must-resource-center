@@ -90,7 +90,7 @@ export function controlsResult(data, input) {
   return { nativeId: data.nativeId, name: data.name };
 }
 export class NasCatalogBridge {
-  constructor(ctx) { this.ctx = ctx; this.pending = new Map(); }
+  constructor(ctx) { this.ctx = ctx; this.pending = new Map(); this.publicQueue=[]; }
   async fetch(request) {
     try {
       const sockets = this.ctx.getWebSockets('catalog-agent').filter(socket => socket.readyState === 1);
@@ -110,19 +110,35 @@ export class NasCatalogBridge {
       if (op !== 'list_roots' && !this.ctx.getWebSockets('catalog-v2').includes(sockets[0])) fail(503, 'nas_reader_update_required');
       if ((!['list_roots', 'list_entries', 'read_chunk'].includes(op) || input.scope) && !this.ctx.getWebSockets('catalog-v3').includes(sockets[0])) fail(503, 'nas_reader_update_required');
       if (op.startsWith('upload_') && !this.ctx.getWebSockets('catalog-v4').includes(sockets[0])) fail(503, 'nas_reader_update_required');
-      if (this.pending.size >= 4) fail(429, 'nas_busy');
-      const id = crypto.randomUUID();
-      return await new Promise(resolve => {
-        const timer = setTimeout(() => this.settle(id, json({ error: 'nas_timeout' }, 503)), 20000);
-        this.pending.set(id, { resolve, timer, input });
-        try { sockets[0].send(JSON.stringify({ ...input, id, subject: email })); }
-        catch { this.settle(id, json({ error: 'nas_not_connected' }, 503)); }
-      });
+      const publicRead=input.op==='helper_request'&&input.path.startsWith('/v1/public-file-');
+      if(publicRead&&(this.publicQueue.length||this.pending.size>=3)){
+        if(this.publicQueue.length>=64)fail(429,'nas_busy');
+        return await new Promise(resolve=>{const job={socket:sockets[0],input,email,resolve};job.timer=setTimeout(()=>{const i=this.publicQueue.indexOf(job);if(i>=0)this.publicQueue.splice(i,1);resolve(json({error:'nas_timeout'},503));},20000);this.publicQueue.push(job);this.drainPublic();});
+      }
+      if(this.pending.size>=4)fail(429,'nas_busy');
+      return await this.dispatch(sockets[0],input,email);
     } catch (error) { return failure(error); }
   }
+  dispatch(socket,input,email){
+    const id=crypto.randomUUID();
+    return new Promise(resolve=>{
+      const timer=setTimeout(()=>this.settle(id,json({error:'nas_timeout'},503)),20000);
+      this.pending.set(id,{resolve,timer,input});
+      try{socket.send(JSON.stringify({...input,id,subject:email}));}
+      catch{this.settle(id,json({error:'nas_not_connected'},503));}
+    });
+  }
+  drainPublic(){
+    while(this.publicQueue.length&&this.pending.size<3){
+      const job=this.publicQueue.shift();clearTimeout(job.timer);
+      if(job.socket.readyState!==1){job.resolve(json({error:'nas_not_connected'},503));continue;}
+      this.dispatch(job.socket,job.input,job.email).then(job.resolve);
+    }
+  }
+  stopPublic(code){for(const job of this.publicQueue.splice(0)){clearTimeout(job.timer);job.resolve(json({error:code},503));}}
   settle(id, response) {
     const pending = this.pending.get(id); if (!pending) return;
-    clearTimeout(pending.timer); this.pending.delete(id); pending.resolve(response);
+    clearTimeout(pending.timer); this.pending.delete(id); pending.resolve(response); this.drainPublic();
   }
   webSocketMessage(socket, raw) {
     let id;
@@ -145,9 +161,11 @@ export class NasCatalogBridge {
       this.settle(id, json(result));
     } catch {
       socket.close(1008, 'Invalid catalog reply');
+      this.stopPublic('nas_invalid_reply');
       for (const key of this.pending.keys()) this.settle(key, json({ error: 'nas_invalid_reply' }, 503));
     }
   }
-  webSocketClose() { for (const id of this.pending.keys()) this.settle(id, json({ error: 'nas_not_connected' }, 503)); }
+  webSocketClose() { this.stopPublic('nas_not_connected'); for (const id of this.pending.keys()) this.settle(id, json({ error: 'nas_not_connected' }, 503)); }
   webSocketError() { this.webSocketClose(); }
 }
+

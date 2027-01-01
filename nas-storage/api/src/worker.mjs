@@ -1,4 +1,4 @@
-import {publicFiles} from './public-files.mjs';
+import {cachedPublicFiles} from './public-file-cache.mjs';
 import { managedCommand } from './managed.mjs';
 import { controlsService } from './controls-service.mjs';
 import { principal } from '../../folder-policy.mjs';
@@ -73,7 +73,7 @@ export function service({ verify, portal, workspaces, passwordSession = async ()
   };
 }
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.pathname === '/bridge/catalog') {
       if (url.search || request.headers.get('upgrade')?.toLowerCase() !== 'websocket') return json({ error: 'not_found' }, 404);
@@ -107,7 +107,7 @@ export default {
           'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
           'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Max-Age': '600' } });
       } else if (publicPath) {
-        response=await publicFiles(request,env);
+        response=await cachedPublicFiles(request,env,ctx);
       } else if (budgetPath) {
         const token=bearer(request),identity=await verifier('must-resource-budget-system')(token);
         const rpc=async(op,payload)=>{
@@ -155,7 +155,8 @@ export default {
       })(request);
     } catch (error) { response = failure(error); }
     const headers = new Headers(response.headers); for (const [key, value] of Object.entries(cors)) headers.set(key, value);
-    headers.set('X-Content-Type-Options', 'nosniff'); headers.set('Cache-Control', 'no-store');
+    headers.set('X-Content-Type-Options', 'nosniff');
+    if(!(publicPath&&url.pathname==='/public-files/file'&&(response.ok||response.status===304)))headers.set('Cache-Control', 'no-store');
     return new Response(response.body, { status: response.status, headers });
   }
 };
@@ -166,5 +167,6 @@ export class NasWorkspace {
     catch (error) { return failure(error); }
   }
 }
+
 
 
