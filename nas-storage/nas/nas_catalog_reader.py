@@ -719,14 +719,15 @@ def helper_proxy(request):
     import urllib.error
     allowed = {"/healthz", "/v1/setup-key", "/v1/setup-credentials", "/v1/enable", "/v1/reset", "/v1/status", "/v1/session", "/v1/change-password", "/v1/exchange", "/v1/renew", "/v1/end-session"}
     allowed.update("/v1/budget-file-" + op for op in ("status", "read", "start", "chunk", "finish", "abort", "commit"))
+    allowed.update("/v1/public-file-" + op for op in ("status", "read"))
     path, token, body = request.get("path"), request.get("token"), request.get("body")
-    limit = 196608 if isinstance(path, str) and path.startswith("/v1/budget-file-") else 32768
+    limit = 196608 if isinstance(path, str) and path.startswith(("/v1/budget-file-", "/v1/public-file-")) else 32768
     if path not in allowed or not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,8192}", token) or not isinstance(body, dict):
         return {"helperStatus": 400, "helperBody": {"ok": False, "error": "invalid_helper_request"}}
     encoded = json.dumps(body).encode("utf-8")
     if len(encoded) > limit:
         return {"helperStatus": 413, "helperBody": {"ok": False, "error": "request_too_large"}}
-    port = 18082 if path.startswith("/v1/budget-file-") else 18081
+    port = 18083 if path.startswith("/v1/public-file-") else 18082 if path.startswith("/v1/budget-file-") else 18081
     query = urllib.request.Request("http://127.0.0.1:" + str(port) + path, data=None if path == "/healthz" else encoded,
         method="GET" if path == "/healthz" else "POST", headers={"Authorization": "Bearer " + token,
         "Origin": "https://f00931must-hash.github.io", "Content-Type": "application/json"})
@@ -883,3 +884,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

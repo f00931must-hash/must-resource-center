@@ -1,14 +1,19 @@
 import { fail } from './errors.mjs';
+const publicOps=['status','read'];
+const publicPath=path=>typeof path==='string'&&publicOps.some(op=>path==='/v1/public-file-'+op);
+const largePath=path=>publicPath(path)||budgetPath(path);
 const budgetOps=['status','read','start','chunk','finish','abort','commit'];
 const budgetPath=path=>typeof path==='string'&&budgetOps.some(op=>path==='/v1/budget-file-'+op);
-const paths = new Set([...budgetOps.map(op=>'/v1/budget-file-'+op),'/healthz', '/v1/setup-key', '/v1/setup-credentials', '/v1/enable', '/v1/reset', '/v1/status', '/v1/session', '/v1/change-password', '/v1/exchange', '/v1/renew', '/v1/end-session']);
+const paths = new Set([...publicOps.map(op=>'/v1/public-file-'+op),...budgetOps.map(op=>'/v1/budget-file-'+op),'/healthz', '/v1/setup-key', '/v1/setup-credentials', '/v1/enable', '/v1/reset', '/v1/status', '/v1/session', '/v1/change-password', '/v1/exchange', '/v1/renew', '/v1/end-session']);
 export function helperInput(data) {
   if (!data || Object.keys(data).some(key => !['path', 'token', 'body'].includes(key)) || !paths.has(data.path) ||
       typeof data.token !== 'string' || !/^[A-Za-z0-9_.-]{1,8192}$/.test(data.token) ||
-      !data.body || Array.isArray(data.body) || typeof data.body !== 'object' || JSON.stringify(data.body).length > (budgetPath(data.path)?196608:32768)) fail(400, 'invalid_helper_request');
+      !data.body || Array.isArray(data.body) || typeof data.body !== 'object' || JSON.stringify(data.body).length > (largePath(data.path)?196608:32768)) fail(400, 'invalid_helper_request');
   return { op: 'helper_request', path: data.path, token: data.token, body: data.body };
 }
 const fields = {
+  '/v1/public-file-status':['ready','count','chunkSize','samplePaths'],
+  '/v1/public-file-read':['name','type','size','sha256','offset','data','eof'],
   '/v1/budget-file-status':['ready','count','matched','chunkSize','maxSize','samplePath'],
   '/v1/budget-file-read':['name','type','size','sha256','offset','data','eof'],
   '/v1/budget-file-start':['uploadId','received','chunkSize'],
@@ -24,12 +29,20 @@ const fields = {
 };
 export function helperResult(message, input) {
   const { helperStatus: status, helperBody: body } = message;
-  if (![200, 400, 401, 403, 404, 405, 409, 413, 415, 429, 503].includes(status) || !body || typeof body !== 'object' || Array.isArray(body) || JSON.stringify(body).length > (budgetPath(input.path)?196608:32768)) fail(503, 'invalid_helper_reply');
+  if (![200, 400, 401, 403, 404, 405, 409, 413, 415, 429, 503].includes(status) || !body || typeof body !== 'object' || Array.isArray(body) || JSON.stringify(body).length > (largePath(input.path)?196608:32768)) fail(503, 'invalid_helper_reply');
   if (status !== 200) {
     if (body.ok !== false || typeof body.error !== 'string' || !/^[a-z0-9_]{1,80}$/.test(body.error)) fail(503, 'invalid_helper_reply');
     return { status, body: { ok: false, error: body.error } };
   }
   if (body.ok !== true || Object.keys(body).some(key => key !== 'ok' && !fields[input.path].includes(key))) fail(503, 'invalid_helper_reply');
+  if(publicPath(input.path)){
+    if(input.path.endsWith('status')){
+      if(body.ready!==true||body.count!==62||body.chunkSize!==128*1024||!Array.isArray(body.samplePaths)||body.samplePaths.length!==2||body.samplePaths.some(p=>typeof p!=='string'||p.length>1024||!/^uploads\/(announcement|activity)\//.test(p)))fail(503,'invalid_helper_reply');
+    }else{
+      let bytes;try{bytes=atob(body.data)}catch{fail(503,'invalid_helper_reply')}
+      if(typeof body.name!=='string'||body.name.length<1||body.name.length>255||/[\\/\x00-\x1f]/.test(body.name)||!['application/pdf','image/png','image/jpeg','application/octet-stream'].includes(body.type)||!Number.isSafeInteger(body.size)||body.size<1||body.size>25*1024*1024||!/^[a-f0-9]{64}$/.test(body.sha256||'')||body.offset!==(input.body?.offset??0)||body.offset<0||body.offset>=body.size||bytes.length!==Math.min(128*1024,body.size-body.offset)||body.eof!==(body.offset+bytes.length===body.size))fail(503,'invalid_helper_reply');
+    }
+  }
   if(budgetPath(input.path)){
     const id=value=>typeof value==='string'&&/^[a-f0-9-]{36}$/.test(value);
     const name=value=>typeof value==='string'&&value.length>0&&value.length<=255&&!/[\\/\x00-\x1f]/.test(value);
@@ -48,3 +61,4 @@ export function helperResult(message, input) {
   }
   return { status, body };
 }
+

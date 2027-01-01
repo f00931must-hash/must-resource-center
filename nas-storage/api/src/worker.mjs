@@ -1,3 +1,4 @@
+import {publicFiles} from './public-files.mjs';
 import { managedCommand } from './managed.mjs';
 import { controlsService } from './controls-service.mjs';
 import { principal } from '../../folder-policy.mjs';
@@ -82,7 +83,8 @@ export default {
     }
     const helperPath = url.pathname.startsWith('/helper/v1/');
     const budgetPath = url.pathname.startsWith('/budget-files/');
-    if (!url.pathname.startsWith('/v1/') && !helperPath && !budgetPath) {
+    const publicPath = url.pathname.startsWith('/public-files/');
+    if (!url.pathname.startsWith('/v1/') && !helperPath && !budgetPath && !publicPath) {
       if (request.method !== 'GET' && request.method !== 'HEAD') return json({ error: 'method_not_allowed' }, 405);
       if (url.pathname === '/') return Response.redirect(url.origin + '/nas-storage/login-test.html', 302);
       if (!env.ASSETS) return json({ error: 'not_found' }, 404);
@@ -104,6 +106,8 @@ export default {
         response = new Response(null, { status: 204, headers: {
           'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
           'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Max-Age': '600' } });
+      } else if (publicPath) {
+        response=await publicFiles(request,env);
       } else if (budgetPath) {
         const token=bearer(request),identity=await verifier('must-resource-budget-system')(token);
         const rpc=async(op,payload)=>{
@@ -162,4 +166,5 @@ export class NasWorkspace {
     catch (error) { return failure(error); }
   }
 }
+
 
