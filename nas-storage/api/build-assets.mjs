@@ -14,3 +14,6 @@ const source = await readFile(new URL('../../firebase-config.js', import.meta.ur
 const config = source.match(/^export const firebaseConfig = \{[\s\S]*?\n\};/m)?.[0];
 if (!config || !config.includes('"must-resource-center-portal"')) throw new Error('Portal Firebase configuration mismatch');
 await writeFile(new URL('firebase-config.js', root), config + '\n');
+
+// Standalone public attachment probe; same-origin avoids file:// Origin null.
+await copyFile(new URL('../public-service/public-nas-check.html', import.meta.url), new URL('nas-storage/public-nas-check.html', root));
