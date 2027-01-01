@@ -1,7 +1,7 @@
 import {mkdir,readFile,writeFile,rename,lstat,open,copyFile,unlink,realpath,chown,chmod} from 'node:fs/promises';
 import {constants} from 'node:fs';import path from 'node:path';import {createHash,randomUUID} from 'node:crypto';
 export const CHUNK=128*1024,MAX=20*1024*1024;
-export const PROJECTS={announcement:'must-resource-platform',activity:'must-activity-form'};
+export const PROJECTS=Object.freeze(Object.assign(Object.create(null),{announcement:'must-resource-platform',activity:'must-activity-form'}));
 export const OPERATIONS=new Set(['status','start','chunk','finish','abort','read']);
 const BASE='https://must-nas-storage-access-test.f00931-must.workers.dev/site-files/file';
 const fail=(status,code)=>{throw Object.assign(Error(code),{status,code})};const uuid=s=>typeof s==='string'&&/^[a-f0-9-]{36}$/.test(s);const digest=b=>createHash('sha256').update(b).digest('hex');

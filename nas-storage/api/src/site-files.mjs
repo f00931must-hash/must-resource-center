@@ -1,5 +1,5 @@
 import {helperInput} from './helper-rpc.mjs';import {verifier} from './auth.mjs';import {fail} from './errors.mjs';
-const projects={announcement:'must-resource-platform',activity:'must-activity-form'},uuid=s=>typeof s==='string'&&/^[a-f0-9-]{36}$/.test(s);
+const projects=Object.assign(Object.create(null),{announcement:'must-resource-platform',activity:'must-activity-form'}),uuid=s=>typeof s==='string'&&/^[a-f0-9-]{36}$/.test(s);
 export async function siteFiles(request,env,ctx,cache=globalThis.caches?.default){
  const url=new URL(request.url);
  const rpc=async(op,payload,token='public-read-v1',email='public-reader@resource.invalid')=>{const input=helperInput({path:'/v1/public-file-read',token,body:{siteOperation:op,payload}});const r=await env.CATALOG.get(env.CATALOG.idFromName('reader')).fetch('https://catalog.internal/helper',{method:'POST',body:JSON.stringify({email,...input})});const b=await r.json();if(!r.ok||b.ok!==true)fail(r.status||503,b.error||'site_nas_unavailable');return b;};
